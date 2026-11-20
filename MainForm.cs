@@ -691,7 +691,22 @@ internal sealed class MainForm : Form
         RefreshSchemeList();
         RefreshControlList();
         LoadSelectedControlIntoUi();
-        SetStatus($"Loaded {path}; wrapper settings: {_wrapperConfigPath}");
+        SetStatus($"Loaded {path}{DescribeFileStamp(path)}; wrapper settings: {_wrapperConfigPath}");
+    }
+
+    private static string DescribeFileStamp(string path)
+    {
+        try
+        {
+            FileInfo info = new(path);
+            return info.Exists
+                ? $" (modified {info.LastWriteTime:yyyy-MM-dd HH:mm:ss})"
+                : string.Empty;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty;
+        }
     }
 
     private void SaveAs()

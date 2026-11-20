@@ -13,10 +13,23 @@ internal static class ConfigService
 
     internal static JsonObject LoadConfig(string path)
     {
-        using FileStream stream = File.OpenRead(path);
-        JsonNode? node = JsonNode.Parse(stream);
-        return node as JsonObject
-            ?? throw new InvalidDataException("The config root must be a JSON object.");
+        // BlueStacks keeps the live cfg open while it is running, so read with a
+        // permissive share mode and retry briefly if a write is in progress.
+        const int maxAttempts = 5;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                JsonNode? node = JsonNode.Parse(stream);
+                return node as JsonObject
+                    ?? throw new InvalidDataException("The config root must be a JSON object.");
+            }
+            catch (IOException) when (attempt < maxAttempts)
+            {
+                Thread.Sleep(100);
+            }
+        }
     }
 
     internal static void SaveConfig(JsonObject document, string path)

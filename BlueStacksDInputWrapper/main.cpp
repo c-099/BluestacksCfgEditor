@@ -55,14 +55,15 @@ struct IndexStruct {
 };
 
 struct ImgdState {
-    IndexStruct* idxStruct; // +0x00
+    IndexStruct* idxStruct; // +0x00; points at detectCtx+0x08 (index data/type)
     uint8_t* colorBuf;      // +0x08; generic attribute buffer in sibling states
     uint8_t pad1[12];
     int stride;             // +0x1C
     int compCount;          // +0x20
     int type;               // +0x24
-    uint8_t pad2[2];
-    uint8_t flag;           // +0x2A
+    uint8_t normalized;     // +0x28; GL_VERTEX_ATTRIB_ARRAY_NORMALIZED
+    uint8_t attribDisabled; // +0x29; set when the attribute array is disabled
+    uint8_t flag;           // +0x2A; colorOnly: positions are already vertex indices
     uint8_t pad3[1];
     uint32_t cursor;        // +0x2C
     int maxVerts;           // +0x30
@@ -116,26 +117,37 @@ typedef void(__fastcall *BlueStacksApplyCursorFn)(void*);
 BlueStacksApplyCursorFn pOriginalBlueStacksApplyCursor = nullptr;
 
 void ReportHookResolutionError(const char* targetName, const char* detail);
+void DebugPrint(const char* format, ...);
+bool IsReadableRange(const void* address, size_t length);
 
-// Replacement for HD-Player's Imgd color marker matcher.
-// This intentionally keeps the working runtime behavior from the original
-// patch, even where it differs from the cleaner Ghidra decompile.
-uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uint32_t mc, void* callerReturnAddress) {
-    // Low-risk safety guards. Do not add the Ghidra-only flag/mode guards here
-    // without testing; those changed behavior in a way that broke detection.
-    if (!state || !outIdx) return 0;
-    if (state->compCount != 4 || state->type != 0x1401) return 0;
+typedef void*(__fastcall* ImgdGetVertexAttribStateFn)(void* detectCtx, int index);
+extern ImgdGetVertexAttribStateFn pImgdGetVertexAttribState;
+extern bool gImgdColorSlotFallbackEnabled;
+extern bool gImgdColorMatchIgnoreAlpha;
+
+// The triangle scan of HD-Player's Imgd color marker matcher, kept byte-for-
+// byte compatible with the working runtime behavior of the original patch.
+uint8_t ScanImgdMarkerColorStream(
+    ImgdState* scanState,
+    int mode,
+    int p4,
+    short* outIdx,
+    uint32_t mc,
+    void* callerReturnAddress) {
+
+    if (!scanState || !outIdx) return 0;
+    if (scanState->compCount != 4 || scanState->type != 0x1401) return 0;
 
     // The target path is RGBA as four GL_UNSIGNED_BYTE components. A zero
     // stride means tightly packed colors, so each color entry is 4 bytes.
-    int stride = state->stride == 0 ? 4 : state->stride;
-    uint32_t cursor = state->cursor;
-    if (state->maxVerts <= 0) return 0;
+    int stride = scanState->stride == 0 ? 4 : scanState->stride;
+    uint32_t cursor = scanState->cursor;
+    if (scanState->maxVerts <= 0) return 0;
 
-    uint32_t maxVerts = static_cast<uint32_t>(state->maxVerts);
+    uint32_t maxVerts = static_cast<uint32_t>(scanState->maxVerts);
     if (cursor >= maxVerts) return 0;
 
-    uint8_t* colorBuf = state->colorBuf;
+    uint8_t* colorBuf = scanState->colorBuf;
     if (!colorBuf) return 0;
 
     // idxStruct points at the draw index stream when the draw is indexed.
@@ -143,14 +155,14 @@ uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uin
     // struct shape. Test any offset change separately before keeping it.
     void* idxData = nullptr;
     uint32_t idxType = 0;
-    if (state->idxStruct) {
-        idxData = state->idxStruct->data;
-        idxType = state->idxStruct->type;
+    if (scanState->idxStruct) {
+        idxData = scanState->idxStruct->data;
+        idxType = scanState->idxStruct->type;
     }
 
     LogImageMarkerProbeCall(
         callerReturnAddress,
-        state,
+        scanState,
         mode,
         p4,
         mc,
@@ -159,7 +171,7 @@ uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uin
         stride);
     LogImageMarkerProbeScan(
         callerReturnAddress,
-        state,
+        scanState,
         mode,
         p4,
         mc,
@@ -203,10 +215,12 @@ uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uin
         // stream positions, not the resolved vertex ids, because the caller
         // expects texture-coordinate/index positions.
         uint8_t* cPtr = colorBuf + (v0 * stride);
-        if (cPtr[0] == t0 && cPtr[1] == t1 && cPtr[2] == t2 && cPtr[3] == t3) {
+        bool colorMatches = cPtr[0] == t0 && cPtr[1] == t1 && cPtr[2] == t2 &&
+                            (gImgdColorMatchIgnoreAlpha || cPtr[3] == t3);
+        if (colorMatches) {
             LogImageMarkerProbeMatch(
                 callerReturnAddress,
-                state,
+                scanState,
                 mode,
                 p4,
                 mc,
@@ -221,11 +235,68 @@ uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uin
             outIdx[0] = endIdx; outIdx[1] = endIdx + 1; outIdx[2] = endIdx + 2;
             // Advance past the matched triplet so repeated calls do not return
             // the same marker forever.
-            state->cursor = endIdx + 3;
+            scanState->cursor = endIdx + 3;
             return 1;
         }
         endIdx += step;
     }
+    return 0;
+}
+
+// Replacement for HD-Player's Imgd color marker matcher.
+uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uint32_t mc, void* callerReturnAddress) {
+    // Low-risk safety guards. Do not add the Ghidra-only flag/mode guards here
+    // without testing; those changed behavior in a way that broke detection.
+    if (!state || !outIdx) return 0;
+
+    uint8_t result = ScanImgdMarkerColorStream(state, mode, p4, outIdx, mc, callerReturnAddress);
+    if (result) return result;
+
+    // Fallback: the marker color was not in attribute slot 3. The game's
+    // sprite batches carry per-vertex tint colors in a different slot (Brawl
+    // Stars uses slot 2 with a 24-byte interleaved layout), so retry the same
+    // triangle scan on the other color streams of the same draw call. States
+    // built here come from the engine's own cached-attribute path, and every
+    // state of this detect context shares this draw call's index stream and
+    // vertex count, so the returned positions stay valid for the caller.
+    if (!gImgdColorSlotFallbackEnabled || !pImgdGetVertexAttribState) return 0;
+    if (!state->idxStruct) return 0;
+
+    void* detectCtx =
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(state->idxStruct) - 8);
+    if (!IsReadableRange(detectCtx, 0x58)) return 0;
+
+    for (int slot = 0; slot < 8; ++slot) {
+        if (slot == 3) continue;
+
+        void* altStatePtr = pImgdGetVertexAttribState(detectCtx, slot);
+        if (!altStatePtr || altStatePtr == reinterpret_cast<void*>(state)) continue;
+
+        ImgdState altState = {};
+        if (!IsReadableRange(altStatePtr, sizeof(ImgdState))) continue;
+        altState = *static_cast<ImgdState*>(altStatePtr);
+        if (altState.attribDisabled || !altState.colorBuf) continue;
+        if (altState.compCount != 4 || altState.type != 0x1401) continue;
+        if (altState.maxVerts != state->maxVerts) continue;
+        if (altState.stride < 4 || altState.stride > 256) continue;
+        if (!IsReadableRange(altState.colorBuf, 4)) continue;
+
+        uint8_t altResult = ScanImgdMarkerColorStream(
+            static_cast<ImgdState*>(altStatePtr),
+            mode,
+            p4,
+            outIdx,
+            mc,
+            callerReturnAddress);
+        if (altResult) {
+            DebugPrint(
+                "IMGD marker color 0x%08X found in attrib slot %d (slot 3 miss)\n",
+                mc,
+                slot);
+            return altResult;
+        }
+    }
+
     return 0;
 }
 
@@ -247,11 +318,20 @@ uint8_t CustomMatcher(ImgdState* state, int mode, short* outIdx, int p4, uint32_
 constexpr uintptr_t kMOBASkillComputeAimCoordsRva = 0x46B8B0;
 constexpr uintptr_t kBlueStacksApplyCursorRva = 0x1024F0;
 constexpr double kMOBASkillScreenPercentMax = 100.0;
+// Lateral aim bias is calibrated at this aim-vector length (screen percent).
+// Shorter and longer aim vectors scale the bias so the angular correction stays
+// roughly constant instead of shrinking as the aim line grows.
+constexpr double kMOBASkillAimBiasMaxLengthScale = 4.0;
+double gMOBASkillAimBiasReferenceLengthPercent = 25.0;
 double gMOBASkillEdgeThresholdPercent = 25.0;
 double gMOBASkillMaxAimXBiasPercent = 1.5;
 DWORD gMOBASkillLastDebugPrintTick = 0;
 double gMOBASkillLeftEdgeXPercent = 9.8;
 double gMOBASkillRightEdgeXPercent = 90.2;
+bool gMOBASkillDebugOutputEnabled = true;
+bool gImgdMatchDebugOutputEnabled = true;
+int gImgdMinTextureSize = 4;
+HMODULE gHdPlayerModuleBase = nullptr;
 bool gDebugConsoleEnabled = false;
 bool gDebugConsoleAttached = false;
 bool gHookResolutionErrorShown = false;
@@ -593,6 +673,12 @@ void CustomMOBASkillComputeAimCoordsImpl(
         reinterpret_cast<uint8_t*>(skillRuntime) + 0xD0);
     double aimDeltaXPercent = originalAimX - originXPercent;
     double aimDeltaYPercent = originalAimY - originYPercent;
+    double aimLengthPercent = std::sqrt(
+        aimDeltaXPercent * aimDeltaXPercent + aimDeltaYPercent * aimDeltaYPercent);
+    double aimLengthScale = ClampDouble(
+        aimLengthPercent / gMOBASkillAimBiasReferenceLengthPercent,
+        0.0,
+        kMOBASkillAimBiasMaxLengthScale);
 
     // Ghidra: skillRuntime +0xD8 is the current character/control X position
     // in screen percent. The compute function already uses it as the mouse
@@ -627,6 +713,13 @@ void CustomMOBASkillComputeAimCoordsImpl(
             xBias = -xBias;
         }
 
+        // Scale the lateral offset by the aim-vector length. A fixed percent
+        // offset rotates the aim less and less as the aim line grows, which
+        // makes edge compensation feel weaker on long aims. Multiplying by
+        // length/referenceLength keeps the angular correction stable, and the
+        // scale caps the offset for pathologically long aim vectors.
+        xBias *= aimLengthScale;
+
         // Do not clamp the aim endpoint to 0..100. The original function can
         // intentionally return values outside screen percent bounds for long
         // aim vectors, and clamping here changes the shot direction.
@@ -634,11 +727,11 @@ void CustomMOBASkillComputeAimCoordsImpl(
     }
 
     DWORD now = GetTickCount();
-    if (now - gMOBASkillLastDebugPrintTick >= 100) {
+    if (gMOBASkillDebugOutputEnabled && now - gMOBASkillLastDebugPrintTick >= 100) {
         gMOBASkillLastDebugPrintTick = now;
         bool reversedForDownwardAim = xBias != 0.0 && aimDeltaYPercent > 0.0;
         DebugPrint(
-            "MOBASkill pos=(%.2f, %.2f) origin=(%.2f, %.2f) aimDelta=(%.2f, %.2f) edgeAnchors=(%.2f, %.2f) edgeZones=(%.2f..%.2f, %.2f..%.2f) mouse=(%d,%d) aim=(%.2f, %.2f)->(%.2f, %.2f) closeness=%.2f reversedDown=%d xBias=%.2f strength=%.2f edgeWidth=%.2f deadzone=%d\n",
+            "MOBASkill pos=(%.2f, %.2f) origin=(%.2f, %.2f) aimDelta=(%.2f, %.2f) edgeAnchors=(%.2f, %.2f) edgeZones=(%.2f..%.2f, %.2f..%.2f) mouse=(%d,%d) aim=(%.2f, %.2f)->(%.2f, %.2f) closeness=%.2f reversedDown=%d xBias=%.2f aimLen=%.2f lengthScale=%.2f strength=%.2f edgeWidth=%.2f deadzone=%d\n",
             characterXPercent,
             characterYPercent,
             originXPercent,
@@ -660,6 +753,8 @@ void CustomMOBASkillComputeAimCoordsImpl(
             closeness,
             static_cast<int>(reversedForDownwardAim),
             xBias,
+            aimLengthPercent,
+            aimLengthScale,
             gMOBASkillMaxAimXBiasPercent,
             gMOBASkillEdgeThresholdPercent,
             static_cast<int>(clampToDeadzone));
@@ -943,6 +1038,875 @@ bool SafeCopyMemory(const void* source, void* destination, size_t length) {
 template <typename T>
 bool SafeReadValue(const void* source, T* value) {
     return SafeCopyMemory(source, value, sizeof(T));
+}
+
+// ========================================================================
+// 3b. IMGD TEXTURE SIZE FILTER + MATCH DESCRIPTOR DEBUG
+// ========================================================================
+// BlueStacks 5.22.286.1003 / 11.4.2026 (HD-Player.exe, imagebase 0x140000000):
+//   imgdOnTexImage2D              = VA 0x140401B10 (RVA 0x401B10)
+//   imgdOnTexSubImage2D           = VA 0x140401EB0 (RVA 0x401EB0)
+//   imgdOnCompressedTexImage2D    = VA 0x140401600 (RVA 0x401600)
+//   imgdOnCompressedTexSubImage2D = VA 0x1404017B0 (RVA 0x4017B0)
+//   stdUnorderedMapFindOrAdd      = VA 0x1400C30F0 (RVA 0xC30F0)
+//
+// The imgdOn* functions only maintain the image-detect CRC table; the real GL
+// upload happens in BlueStacks' GL layer. Returning early therefore stops tiny
+// textures (e.g. "1536 X 1") from entering image detection without affecting
+// rendering.
+//
+// imgdImageDetect inserts each matched descriptor into its matched-image map by
+// calling stdUnorderedMapFindOrAdd at 0x1403FEFF8. The descriptor pointer is
+// the 3rd argument (r8) and the return address is 0x1403FEFFD. This fires for
+// both the TextureCRC path and the DetectColor path, unlike the matcher hook.
+
+constexpr uintptr_t kImgdMatchDescriptorCallSiteRva = 0x3FEFFD;
+
+int EffectiveImgdMinTextureSize() {
+    return gImgdMinTextureSize > 4 ? gImgdMinTextureSize : 4;
+}
+
+LONG gImgdTinyTextureSkipCount = 0;
+DWORD gImgdTinyTextureLastLogTick = 0;
+
+void LogImgdTinyTextureSkip(unsigned int width, unsigned int height, unsigned int minSize) {
+    LONG skipCount = InterlockedIncrement(&gImgdTinyTextureSkipCount);
+    DWORD now = GetTickCount();
+    if (skipCount > 20 && now - gImgdTinyTextureLastLogTick < 2000) {
+        return;
+    }
+
+    gImgdTinyTextureLastLogTick = now;
+    DebugPrint(
+        "IMGD tiny texture skipped: %u x %u (min %u, total=%ld)\n",
+        width,
+        height,
+        minSize,
+        skipCount);
+}
+
+bool ShouldSkipImgdTexture(unsigned int width, unsigned int height) {
+    unsigned int minSize = static_cast<unsigned int>(EffectiveImgdMinTextureSize());
+    if (width >= minSize && height >= minSize) {
+        return false;
+    }
+
+    //LogImgdTinyTextureSkip(width, height, minSize);
+    return true;
+}
+
+typedef int64_t(__fastcall* ImgdOnTexImage2DFn)(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t internalformat,
+    unsigned int width,
+    unsigned int height,
+    int border,
+    unsigned int format,
+    unsigned int type,
+    int64_t pixels);
+
+typedef int64_t(__fastcall* ImgdOnTexSubImage2DFn)(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t xoffset,
+    int yoffset,
+    unsigned int width,
+    unsigned int height,
+    unsigned int format,
+    unsigned int type,
+    int64_t pixels);
+
+typedef void(__fastcall* ImgdOnCompressedTexImage2DFn)(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t internalformat,
+    int width,
+    int height,
+    int border,
+    int imageSize,
+    char* data);
+
+typedef void(__fastcall* ImgdOnCompressedTexSubImage2DFn)(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t xoffset,
+    int yoffset,
+    int width,
+    int height,
+    int format,
+    int imageSize,
+    char* data);
+
+ImgdOnTexImage2DFn pOriginalImgdOnTexImage2D = nullptr;
+ImgdOnTexSubImage2DFn pOriginalImgdOnTexSubImage2D = nullptr;
+ImgdOnCompressedTexImage2DFn pOriginalImgdOnCompressedTexImage2D = nullptr;
+ImgdOnCompressedTexSubImage2DFn pOriginalImgdOnCompressedTexSubImage2D = nullptr;
+
+int64_t __fastcall CustomImgdOnTexImage2D(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t internalformat,
+    unsigned int width,
+    unsigned int height,
+    int border,
+    unsigned int format,
+    unsigned int type,
+    int64_t pixels) {
+
+    if (ShouldSkipImgdTexture(width, height) || !pOriginalImgdOnTexImage2D) {
+        return 0;
+    }
+
+    return pOriginalImgdOnTexImage2D(
+        texture,
+        target,
+        level,
+        internalformat,
+        width,
+        height,
+        border,
+        format,
+        type,
+        pixels);
+}
+
+int64_t __fastcall CustomImgdOnTexSubImage2D(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t xoffset,
+    int yoffset,
+    unsigned int width,
+    unsigned int height,
+    unsigned int format,
+    unsigned int type,
+    int64_t pixels) {
+
+    if (ShouldSkipImgdTexture(width, height) || !pOriginalImgdOnTexSubImage2D) {
+        return 0;
+    }
+
+    return pOriginalImgdOnTexSubImage2D(
+        texture,
+        target,
+        level,
+        xoffset,
+        yoffset,
+        width,
+        height,
+        format,
+        type,
+        pixels);
+}
+
+void __fastcall CustomImgdOnCompressedTexImage2D(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t internalformat,
+    int width,
+    int height,
+    int border,
+    int imageSize,
+    char* data) {
+
+    if (ShouldSkipImgdTexture(
+            static_cast<unsigned int>(width > 0 ? width : 0),
+            static_cast<unsigned int>(height > 0 ? height : 0)) ||
+        !pOriginalImgdOnCompressedTexImage2D) {
+        return;
+    }
+
+    pOriginalImgdOnCompressedTexImage2D(
+        texture,
+        target,
+        level,
+        internalformat,
+        width,
+        height,
+        border,
+        imageSize,
+        data);
+}
+
+void __fastcall CustomImgdOnCompressedTexSubImage2D(
+    uint64_t texture,
+    int target,
+    int level,
+    int64_t xoffset,
+    int yoffset,
+    int width,
+    int height,
+    int format,
+    int imageSize,
+    char* data) {
+
+    if (ShouldSkipImgdTexture(
+            static_cast<unsigned int>(width > 0 ? width : 0),
+            static_cast<unsigned int>(height > 0 ? height : 0)) ||
+        !pOriginalImgdOnCompressedTexSubImage2D) {
+        return;
+    }
+
+    pOriginalImgdOnCompressedTexSubImage2D(
+        texture,
+        target,
+        level,
+        xoffset,
+        yoffset,
+        width,
+        height,
+        format,
+        imageSize,
+        data);
+}
+
+// ========================================================================
+// 3c. IMGD MATCH VERTEX COLOR DIAGNOSTICS
+// ========================================================================
+// The visible color of a tracked image is produced while the game draws it: a
+// mostly-white texture sprite is tinted by the draw call's vertex colors, and
+// that tint stream is what BlueStacks' color detection searches (hardcoded
+// vertex attrib slot 3 in imgdImageDetect). The cfg MatchColor is only the
+// stored value, so to learn the color that color detection would actually
+// find for a matched image, this section reports the vertex colors around the
+// triangle that the image's TextureCoord selected:
+//
+//   IMGD tri    - the matched triangle's UVs (which atlas sprite the quad is)
+//   IMGD slot3  - the triangle's vertex colors plus a histogram of the most
+//                 frequent colors in the slot-3 stream of the draw call
+//   IMGD alt    - other 4-component unsigned-byte color streams near the
+//                 detect context, in case the tint lives in another slot
+//
+// BlueStacks 5.22.286.1003 / 11.4.2026 (HD-Player.exe, imagebase 0x140000000):
+//   imgdDetectFromVertexData = VA 0x1404044C0 (RVA 0x4044C0)
+//     call inside imgdImageDetect = VA 0x1403FED9F (return RVA 0x3FEDA4)
+//   imgdGetVertexAttribState = VA 0x140403760 (RVA 0x403760)
+//
+// imgdBuildVertexAttribState stores (detectCtx + 8) in ImgdState.idxStruct, so
+// the detect context of the running imgdImageDetect call can be recovered from
+// the captured texture-coordinate state as idxStruct - 8. No GL calls are made
+// anywhere in this path; everything is read from the engine's own cached
+// attribute states.
+
+constexpr uintptr_t kImgdDetectFromVertexDataCallSiteRva = 0x3FEDA4;
+constexpr uint32_t kImgdColorScanMaxVertices = 65536;
+constexpr size_t kImgdColorHistogramEntries = 48;
+
+typedef char(__fastcall* ImgdDetectFromVertexDataFn)(
+    void* state,
+    int64_t unused,
+    int drawMode,
+    float* textureCoord,
+    int16_t* outIndices,
+    unsigned int count,
+    int* outCount,
+    int baseVertex);
+
+ImgdDetectFromVertexDataFn pOriginalImgdDetectFromVertexData = nullptr;
+
+ImgdGetVertexAttribStateFn pImgdGetVertexAttribState = nullptr;
+bool gImgdColorSlotFallbackEnabled = true;
+bool gImgdColorMatchIgnoreAlpha = true;
+
+thread_local int16_t tImgdMatchTriIndices[3] = {};
+thread_local void* tImgdMatchUvState = nullptr;
+thread_local int tImgdMatchBaseVertex = 0;
+thread_local DWORD tImgdMatchTriTick = 0;
+
+bool IsReasonableAttributeState(const ImgdState& attr, uint32_t maxVertex);
+bool DecodeAttributeVec2(const ImgdState& attr, uint32_t vertex, double* outU, double* outV);
+
+char __fastcall CustomImgdDetectFromVertexData(
+    void* state,
+    int64_t unused,
+    int drawMode,
+    float* textureCoord,
+    int16_t* outIndices,
+    unsigned int count,
+    int* outCount,
+    int baseVertex) {
+
+    if (!pOriginalImgdDetectFromVertexData) return 0;
+
+    char result = pOriginalImgdDetectFromVertexData(
+        state,
+        unused,
+        drawMode,
+        textureCoord,
+        outIndices,
+        count,
+        outCount,
+        baseVertex);
+
+    if (result && outIndices && count >= 3 &&
+        gImgdMatchDebugOutputEnabled && gHdPlayerModuleBase) {
+        uintptr_t expectedReturnAddress =
+            reinterpret_cast<uintptr_t>(gHdPlayerModuleBase) +
+            kImgdDetectFromVertexDataCallSiteRva;
+        if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == expectedReturnAddress) {
+            tImgdMatchTriIndices[0] = outIndices[0];
+            tImgdMatchTriIndices[1] = outIndices[1];
+            tImgdMatchTriIndices[2] = outIndices[2];
+            tImgdMatchUvState = state;
+            tImgdMatchBaseVertex = baseVertex;
+            tImgdMatchTriTick = GetTickCount();
+        }
+    }
+
+    return result;
+}
+
+// Mirrors imgdInterpolateVertexAttrib's index resolution: the triangle entries
+// written by imgdInsideTriangleIndexed are positions in the index stream, not
+// vertex ids. colorOnly draws use the position as the vertex id directly.
+bool ResolveImgdAttribVertex(
+    const ImgdState& attr,
+    uint16_t position,
+    int baseVertex,
+    uint32_t* vertexOut) {
+
+    if (!vertexOut) return false;
+
+    uint32_t vertex = position;
+    if (!attr.flag) {
+        if (!attr.idxStruct) return false;
+        if (attr.idxStruct->data) {
+            switch (attr.idxStruct->type) {
+            case 0x1401: {
+                uint8_t value = 0;
+                if (!SafeReadValue(
+                        static_cast<const uint8_t*>(attr.idxStruct->data) + position,
+                        &value)) {
+                    return false;
+                }
+                vertex = value;
+                break;
+            }
+            case 0x1403: {
+                uint16_t value = 0;
+                if (!SafeReadValue(
+                        static_cast<const uint16_t*>(attr.idxStruct->data) + position,
+                        &value)) {
+                    return false;
+                }
+                vertex = value;
+                break;
+            }
+            case 0x1405: {
+                uint32_t value = 0;
+                if (!SafeReadValue(
+                        static_cast<const uint32_t*>(attr.idxStruct->data) + position,
+                        &value)) {
+                    return false;
+                }
+                vertex = value;
+                break;
+            }
+            default:
+                return false;
+            }
+            vertex = static_cast<uint32_t>(static_cast<int>(vertex) + baseVertex);
+        }
+    }
+
+    *vertexOut = vertex;
+    return true;
+}
+
+uint32_t PackImgdColor(const uint8_t* rgba) {
+    return (static_cast<uint32_t>(rgba[0]) << 24) |
+           (static_cast<uint32_t>(rgba[1]) << 16) |
+           (static_cast<uint32_t>(rgba[2]) << 8) |
+           static_cast<uint32_t>(rgba[3]);
+}
+
+bool ReadImgdVertexColorBytes(const ImgdState& attr, uint32_t vertex, uint8_t* outRgba) {
+    if (!outRgba || !attr.colorBuf || attr.compCount < 3) return false;
+
+    int componentSize = 0;
+    switch (attr.type) {
+    case 0x1401: componentSize = 1; break; // GL_UNSIGNED_BYTE
+    case 0x1406: componentSize = 4; break; // GL_FLOAT
+    default: return false;
+    }
+
+    int stride = attr.stride > 0 ? attr.stride : attr.compCount * componentSize;
+    if (stride < componentSize || stride > 256) return false;
+
+    const uint8_t* element =
+        attr.colorBuf + static_cast<size_t>(vertex) * static_cast<size_t>(stride);
+    if (!IsReadableRange(element, static_cast<size_t>(stride))) return false;
+
+    int componentCount = attr.compCount > 4 ? 4 : attr.compCount;
+    uint8_t rgba[4] = { 0, 0, 0, 0xFF };
+    uint8_t raw[64] = {};
+    if (!SafeCopyMemory(element, raw, static_cast<size_t>(stride))) return false;
+
+    if (attr.type == 0x1401) {
+        for (int i = 0; i < componentCount; ++i) {
+            rgba[i] = raw[i];
+        }
+    } else {
+        const float* values = reinterpret_cast<const float*>(raw);
+        for (int i = 0; i < componentCount; ++i) {
+            if (!std::isfinite(values[i])) return false;
+            float clamped = std::max(0.0f, std::min(1.0f, values[i]));
+            rgba[i] = static_cast<uint8_t>(clamped * 255.0f + 0.5f);
+        }
+    }
+
+    memcpy(outRgba, rgba, 4);
+    return true;
+}
+
+struct ImgdColorCount {
+    uint32_t color;
+    uint32_t count;
+};
+
+// Counts the most frequent packed colors in an attribute color stream. The
+// buffer range is validated once; the scan itself is a plain loop guarded by
+// SEH so a racing buffer unmap cannot crash the game.
+void ScanImgdColorHistogram(
+    const ImgdState& attr,
+    ImgdColorCount* topColors,
+    int topMax,
+    uint32_t* distinctOut,
+    uint32_t* scannedOut) {
+
+    if (!topColors || topMax <= 0 || !distinctOut || !scannedOut) return;
+    *distinctOut = 0;
+    *scannedOut = 0;
+    for (int i = 0; i < topMax; ++i) {
+        topColors[i].color = 0;
+        topColors[i].count = 0;
+    }
+
+    if (!attr.colorBuf || attr.attribDisabled) return;
+    if (attr.type != 0x1401 || attr.compCount < 3) return;
+
+    int stride = attr.stride > 0 ? attr.stride : attr.compCount;
+    if (stride < attr.compCount || stride > 256) return;
+
+    uint32_t maxVerts = attr.maxVerts > 0 ? static_cast<uint32_t>(attr.maxVerts) : 0;
+    if (maxVerts == 0) return;
+    if (maxVerts > kImgdColorScanMaxVertices) maxVerts = kImgdColorScanMaxVertices;
+
+    size_t byteCount = static_cast<size_t>(maxVerts) * static_cast<size_t>(stride);
+    if (!IsReadableRange(attr.colorBuf, byteCount)) return;
+
+    ImgdColorCount counts[kImgdColorHistogramEntries] = {};
+    size_t distinctCount = 0;
+    uint32_t otherCount = 0;
+
+    __try {
+        for (uint32_t vertex = 0; vertex < maxVerts; ++vertex) {
+            const uint8_t* p =
+                attr.colorBuf + static_cast<size_t>(vertex) * static_cast<size_t>(stride);
+            uint32_t color = (static_cast<uint32_t>(p[0]) << 24) |
+                             (static_cast<uint32_t>(p[1]) << 16) |
+                             (static_cast<uint32_t>(p[2]) << 8) |
+                             static_cast<uint32_t>(p[3]);
+
+            size_t slot = distinctCount;
+            for (size_t i = 0; i < distinctCount; ++i) {
+                if (counts[i].color == color) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot < distinctCount) {
+                ++counts[slot].count;
+            } else if (distinctCount < kImgdColorHistogramEntries) {
+                counts[slot].color = color;
+                counts[slot].count = 1;
+                ++distinctCount;
+            } else {
+                ++otherCount;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+
+    uint32_t distinctTotal = static_cast<uint32_t>(distinctCount) +
+                             (otherCount > 0 ? 1u : 0u);
+    for (int i = 0; i < topMax; ++i) {
+        size_t best = distinctCount;
+        for (size_t j = 0; j < distinctCount; ++j) {
+            if (counts[j].count == 0) continue;
+            if (best == distinctCount || counts[j].count > counts[best].count) {
+                best = j;
+            }
+        }
+        if (best == distinctCount) break;
+        topColors[i] = counts[best];
+        counts[best].count = 0;
+    }
+
+    *distinctOut = distinctTotal;
+    *scannedOut = maxVerts;
+}
+
+// The tint stream can live in a different attrib slot than the hardcoded
+// slot 3 depending on how the game batches the draw. Candidates are found by
+// scanning the heap neighbourhood of the captured states for ImgdState objects
+// that look like 4-component unsigned-byte streams (the same trick the marker
+// probe uses to locate UV streams).
+void CollectImgdColorStates(
+    const void* uvState,
+    const void* slot3State,
+    const ImgdState** outStates,
+    int maxStates,
+    int* outCount) {
+
+    if (!outStates || !outCount) return;
+    *outCount = 0;
+    if (!uvState || maxStates <= 0) return;
+
+    const uintptr_t anchors[2] = {
+        reinterpret_cast<uintptr_t>(uvState),
+        reinterpret_cast<uintptr_t>(slot3State),
+    };
+
+    for (int anchorIndex = 0; anchorIndex < 2; ++anchorIndex) {
+        const uintptr_t anchor = anchors[anchorIndex];
+        if (anchor == 0) continue;
+
+        for (int offset = -0x1400; offset <= 0x1400; offset += 0x10) {
+            if (*outCount >= maxStates) return;
+
+            const void* address =
+                reinterpret_cast<const void*>(static_cast<uintptr_t>(
+                    static_cast<intptr_t>(anchor) + offset));
+            if (address == uvState || address == slot3State) continue;
+
+            ImgdState candidate = {};
+            if (!SafeReadValue(address, &candidate)) continue;
+            if (!IsReasonableAttributeState(candidate, 0)) continue;
+            if (candidate.attribDisabled || candidate.compCount != 4) continue;
+            if (candidate.type != 0x1401 || !candidate.colorBuf) continue;
+            if (candidate.maxVerts <= 0 || candidate.maxVerts > 1000000) continue;
+            if (candidate.stride <= 0 || candidate.stride > 256) continue;
+            if (!IsReadableRange(candidate.colorBuf, 4)) continue;
+
+            bool duplicate = false;
+            for (int i = 0; i < *outCount; ++i) {
+                if (outStates[i] == &candidate) { duplicate = true; break; }
+                ImgdState known = {};
+                if (!SafeReadValue(outStates[i], &known)) continue;
+                if (known.colorBuf == candidate.colorBuf &&
+                    known.stride == candidate.stride) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+
+            outStates[(*outCount)++] = static_cast<const ImgdState*>(address);
+        }
+    }
+}
+
+void LogImgdMatchVertexColors() {
+    if (!tImgdMatchUvState) return;
+    if (GetTickCount() - tImgdMatchTriTick > 500) return;
+
+    ImgdState uvState = {};
+    if (!SafeReadValue(tImgdMatchUvState, &uvState)) return;
+    if (!uvState.idxStruct) return;
+
+    uintptr_t detectCtx = reinterpret_cast<uintptr_t>(uvState.idxStruct) - 8;
+    if (!IsReadableRange(reinterpret_cast<const void*>(detectCtx), 0x58)) return;
+
+    DebugPrint(
+        "IMGD uvstate stride=%d comp=%d type=0x%X maxVerts=%d buf=%p\n",
+        uvState.stride,
+        uvState.compCount,
+        uvState.type,
+        uvState.maxVerts,
+        static_cast<const void*>(uvState.colorBuf));
+
+    // Raw bytes around each matched vertex of the UV stream. When the game
+    // uses an interleaved vertex layout (position/uv/tint), the tint bytes sit
+    // next to the UV pair and can be decoded from this dump.
+    if (uvState.colorBuf && uvState.stride > 0 && uvState.stride <= 32 &&
+        uvState.maxVerts > 0) {
+        for (int i = 0; i < 3; ++i) {
+            uint32_t vertex = 0;
+            if (!ResolveImgdAttribVertex(
+                    uvState,
+                    static_cast<uint16_t>(tImgdMatchTriIndices[i]),
+                    tImgdMatchBaseVertex,
+                    &vertex)) {
+                break;
+            }
+
+            size_t stride = static_cast<size_t>(uvState.stride);
+            const uint8_t* begin = uvState.colorBuf +
+                                   static_cast<size_t>(vertex) * stride -
+                                   (stride - static_cast<size_t>(uvState.compCount) * 2u);
+            size_t length = stride + static_cast<size_t>(uvState.compCount) * 2u;
+            if (length > 64) length = 64;
+            if (!IsReadableRange(begin, length)) continue;
+
+            uint8_t bytes[64] = {};
+            if (!SafeCopyMemory(begin, bytes, length)) continue;
+
+            char hex[64 * 3 + 1] = {};
+            size_t used = 0;
+            for (size_t b = 0; b < length; ++b) {
+                used += static_cast<size_t>(
+                    sprintf_s(hex + used, sizeof(hex) - used, "%02X ", bytes[b]));
+                if (used >= sizeof(hex) - 4) break;
+            }
+            DebugPrint("IMGD uvtri v%u=%s\n", vertex, hex);
+        }
+    }
+
+    double triUv[3][2] = {};
+    bool haveUvs = true;
+    for (int i = 0; i < 3; ++i) {
+        uint32_t vertex = 0;
+        if (!ResolveImgdAttribVertex(
+                uvState,
+                static_cast<uint16_t>(tImgdMatchTriIndices[i]),
+                tImgdMatchBaseVertex,
+                &vertex) ||
+            !DecodeAttributeVec2(uvState, vertex, &triUv[i][0], &triUv[i][1])) {
+            haveUvs = false;
+            break;
+        }
+    }
+
+    if (haveUvs) {
+        double centroidU = (triUv[0][0] + triUv[1][0] + triUv[2][0]) / 3.0;
+        double centroidV = (triUv[0][1] + triUv[1][1] + triUv[2][1]) / 3.0;
+        DebugPrint(
+            "IMGD tri uv=((%.4f,%.4f),(%.4f,%.4f),(%.4f,%.4f)) centroid=(%.4f,%.4f)\n",
+            triUv[0][0],
+            triUv[0][1],
+            triUv[1][0],
+            triUv[1][1],
+            triUv[2][0],
+            triUv[2][1],
+            centroidU,
+            centroidV);
+    } else {
+        DebugPrint("IMGD tri uv=unavailable\n");
+    }
+
+    if (!pImgdGetVertexAttribState) return;
+
+    void* slot3State = pImgdGetVertexAttribState(reinterpret_cast<void*>(detectCtx), 3);
+    if (slot3State) {
+        ImgdState colorState = {};
+        if (SafeReadValue(slot3State, &colorState) && !colorState.attribDisabled &&
+            colorState.colorBuf) {
+            uint8_t triColors[3][4] = {};
+            uint32_t vertexIds[3] = {};
+            bool haveTriColors = true;
+            for (int i = 0; i < 3; ++i) {
+                if (!ResolveImgdAttribVertex(
+                        colorState,
+                        static_cast<uint16_t>(tImgdMatchTriIndices[i]),
+                        tImgdMatchBaseVertex,
+                        &vertexIds[i]) ||
+                    !ReadImgdVertexColorBytes(colorState, vertexIds[i], triColors[i])) {
+                    haveTriColors = false;
+                    break;
+                }
+            }
+
+            if (haveTriColors) {
+                DebugPrint(
+                    "IMGD slot3 tri vids=(%u,%u,%u) colors=(0x%08X,0x%08X,0x%08X)\n",
+                    vertexIds[0],
+                    vertexIds[1],
+                    vertexIds[2],
+                    PackImgdColor(triColors[0]),
+                    PackImgdColor(triColors[1]),
+                    PackImgdColor(triColors[2]));
+            } else {
+                DebugPrint("IMGD slot3 tri colors=unavailable\n");
+            }
+
+            ImgdColorCount topColors[6] = {};
+            uint32_t distinct = 0;
+            uint32_t scanned = 0;
+            ScanImgdColorHistogram(colorState, topColors, 6, &distinct, &scanned);
+            if (scanned > 0) {
+                DebugPrint(
+                    "IMGD slot3 maxVerts=%d scanned=%u distinct=%u top:",
+                    colorState.maxVerts,
+                    scanned,
+                    distinct);
+                for (int i = 0; i < 6 && topColors[i].count > 0; ++i) {
+                    DebugPrint(" 0x%08X x%u", topColors[i].color, topColors[i].count);
+                }
+                DebugPrint("\n");
+            }
+        } else {
+            DebugPrint("IMGD slot3 unavailable (disabled or no buffer)\n");
+        }
+    } else {
+        DebugPrint("IMGD slot3 state=null\n");
+    }
+
+    const ImgdState* altStates[3] = {};
+    int altCount = 0;
+    CollectImgdColorStates(tImgdMatchUvState, slot3State, altStates, 3, &altCount);
+    for (int i = 0; i < altCount; ++i) {
+        ImgdState altState = {};
+        if (!SafeReadValue(altStates[i], &altState)) continue;
+
+        ImgdColorCount topColors[4] = {};
+        uint32_t distinct = 0;
+        uint32_t scanned = 0;
+        ScanImgdColorHistogram(altState, topColors, 4, &distinct, &scanned);
+        if (scanned == 0) continue;
+
+        DebugPrint(
+            "IMGD alt state@%p stride=%d comp=%d type=0x%X maxVerts=%d scanned=%u distinct=%u top:",
+            altStates[i],
+            altState.stride,
+            altState.compCount,
+            altState.type,
+            altState.maxVerts,
+            scanned,
+            distinct);
+        for (int j = 0; j < 4 && topColors[j].count > 0; ++j) {
+            DebugPrint(" 0x%08X x%u", topColors[j].color, topColors[j].count);
+        }
+        DebugPrint("\n");
+    }
+
+    // Enumerate every attribute slot of this draw call: the tint stream may
+    // live in a slot other than the hardcoded marker slot 3. Building a state
+    // uses the engine's own cached-attribute path, exactly like the engine's
+    // later imgdGetVertexAttribState(detectCtx, vertexIndex) query.
+    if (!pImgdGetVertexAttribState) return;
+    for (int slot = 0; slot < 16; ++slot) {
+        if (slot == 3) continue;
+        void* statePtr = pImgdGetVertexAttribState(reinterpret_cast<void*>(detectCtx), slot);
+        if (!statePtr || statePtr == slot3State) continue;
+
+        ImgdState slotState = {};
+        if (!SafeReadValue(statePtr, &slotState)) continue;
+        if (slotState.attribDisabled || !slotState.colorBuf) continue;
+        if (slotState.type != 0x1401 || slotState.compCount < 3) continue;
+
+        ImgdColorCount topColors[4] = {};
+        uint32_t distinct = 0;
+        uint32_t scanned = 0;
+        ScanImgdColorHistogram(slotState, topColors, 4, &distinct, &scanned);
+        if (scanned == 0) continue;
+
+        DebugPrint(
+            "IMGD slot%d stride=%d maxVerts=%d scanned=%u distinct=%u top:",
+            slot,
+            slotState.stride,
+            slotState.maxVerts,
+            scanned,
+            distinct);
+        for (int j = 0; j < 4 && topColors[j].count > 0; ++j) {
+            DebugPrint(" 0x%08X x%u", topColors[j].color, topColors[j].count);
+        }
+        DebugPrint("\n");
+    }
+}
+
+// ImageDetectDescriptor layout: imageId std::string at +0x00, DetectColor at
+// +0x40, MatchColor at +0x44, TextureCRC at +0x48.
+struct ImgdDescriptorMatchInfo {
+    char imageId[160];
+    uint8_t detectColor;
+    uint32_t matchColor;
+    uint32_t textureCrc;
+};
+
+bool ReadImgdDescriptorMatchInfo(const void* descriptor, ImgdDescriptorMatchInfo* info) {
+    if (!descriptor || !info) return false;
+    memset(info, 0, sizeof(*info));
+
+    const uint8_t* base = static_cast<const uint8_t*>(descriptor);
+    size_t idLength = 0;
+    size_t idCapacity = 0;
+    if (!SafeReadValue(base + 0x10, &idLength)) return false;
+    if (!SafeReadValue(base + 0x18, &idCapacity)) return false;
+
+    if (idLength > 0) {
+        if (idLength + 1 > sizeof(info->imageId) || idLength > 4096) {
+            strcpy_s(info->imageId, "<too long>");
+        } else {
+            const char* idData = nullptr;
+            if (idCapacity >= 0x10) {
+                if (!SafeReadValue(base + 0x00, &idData) || !idData) return false;
+            } else {
+                idData = reinterpret_cast<const char*>(base);
+            }
+
+            if (!SafeCopyMemory(idData, info->imageId, idLength)) return false;
+            info->imageId[idLength] = '\0';
+        }
+    }
+
+    if (!SafeReadValue(base + 0x40, &info->detectColor)) return false;
+    if (!SafeReadValue(base + 0x44, &info->matchColor)) return false;
+    if (!SafeReadValue(base + 0x48, &info->textureCrc)) return false;
+    return true;
+}
+
+typedef int64_t(__fastcall* StdUnorderedMapFindOrAddFn)(
+    void* map,
+    int64_t scratch,
+    void* descriptor);
+
+StdUnorderedMapFindOrAddFn pOriginalStdUnorderedMapFindOrAdd = nullptr;
+
+int64_t __fastcall CustomStdUnorderedMapFindOrAdd(void* map, int64_t scratch, void* descriptor) {
+    void* returnAddress = _ReturnAddress();
+
+    if (gImgdMatchDebugOutputEnabled && gHdPlayerModuleBase && descriptor) {
+        uintptr_t expectedReturnAddress =
+            reinterpret_cast<uintptr_t>(gHdPlayerModuleBase) + kImgdMatchDescriptorCallSiteRva;
+        if (reinterpret_cast<uintptr_t>(returnAddress) == expectedReturnAddress) {
+            __try {
+                ImgdDescriptorMatchInfo info = {};
+                if (ReadImgdDescriptorMatchInfo(descriptor, &info)) {
+                    if (info.detectColor) {
+                        // DetectColor images only match when this exact vertex
+                        // color is present, so the cfg value is the found color.
+                        DebugPrint(
+                            "IMGD match imageId=%s crc=0x%08X color=0x%08X detectColor=1\n",
+                            info.imageId[0] ? info.imageId : "<empty>",
+                            info.textureCrc,
+                            info.matchColor);
+                    } else {
+                        DebugPrint(
+                            "IMGD match imageId=%s crc=0x%08X detectColor=0\n",
+                            info.imageId[0] ? info.imageId : "<empty>",
+                            info.textureCrc);
+                        LogImgdMatchVertexColors();
+                    }
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+    }
+
+    if (!pOriginalStdUnorderedMapFindOrAdd) {
+        return 0;
+    }
+
+    return pOriginalStdUnorderedMapFindOrAdd(map, scratch, descriptor);
 }
 
 bool IsSupportedAttributeType(int type) {
@@ -1329,11 +2293,19 @@ struct DesiredCfgState {
     std::string cfgPath;
     std::string packageName;
     std::string contents;
+    ULONGLONG restoreUntilMs = 0;
 };
 
 CRITICAL_SECTION gDesiredCfgLock = {};
 bool gDesiredCfgLockInitialized = false;
 std::vector<DesiredCfgState> gDesiredCfgStates;
+
+// BlueStacks re-writes the package cfg from its in-memory copy right after a reload
+// (and while the scheme is being applied). The wrapper restores the editor-saved file
+// when that happens, but only for a short window. Restoring for the whole session
+// would keep overwriting configs the user later edited in the native BlueStacks
+// controls editor, which made those edits invisible to the cfg editor.
+constexpr ULONGLONG kEditorSavedCfgRestoreWindowMs = 15000;
 
 std::string GetPackageNameFromCfgPath(const std::string& cfgPath) {
     size_t slashPos = cfgPath.find_last_of("\\/");
@@ -1487,11 +2459,13 @@ void RememberEditorSavedCfg(const std::string& cfgPath, const std::string& packa
             return state.cfgPath == cfgPath;
         });
 
+    ULONGLONG restoreUntilMs = GetTickCount64() + kEditorSavedCfgRestoreWindowMs;
     if (existing == gDesiredCfgStates.end()) {
-        gDesiredCfgStates.push_back(DesiredCfgState{ cfgPath, packageName, std::move(contents) });
+        gDesiredCfgStates.push_back(DesiredCfgState{ cfgPath, packageName, std::move(contents), restoreUntilMs });
     } else {
         existing->packageName = packageName;
         existing->contents = std::move(contents);
+        existing->restoreUntilMs = restoreUntilMs;
     }
 
     LeaveCriticalSection(&gDesiredCfgLock);
@@ -1518,17 +2492,34 @@ void RestoreEditorSavedCfgsSnapshot(const std::vector<DesiredCfgState>& snapshot
 void RestoreEditorSavedCfgs() {
     if (!gDesiredCfgLockInitialized) return;
 
+    std::vector<DesiredCfgState> snapshot;
+    std::vector<std::string> expiredPaths;
+    ULONGLONG now = GetTickCount64();
+
     EnterCriticalSection(&gDesiredCfgLock);
-    std::vector<DesiredCfgState> snapshot = gDesiredCfgStates;
+    for (auto it = gDesiredCfgStates.begin(); it != gDesiredCfgStates.end();) {
+        if (now < it->restoreUntilMs) {
+            snapshot.push_back(*it);
+            ++it;
+            continue;
+        }
+
+        expiredPaths.push_back(it->cfgPath);
+        it = gDesiredCfgStates.erase(it);
+    }
     LeaveCriticalSection(&gDesiredCfgLock);
+
+    for (const std::string& expiredPath : expiredPaths) {
+        DebugPrint("KMM live reload: dropped editor-saved cfg snapshot after restore window %s\n", expiredPath.c_str());
+    }
 
     RestoreEditorSavedCfgsSnapshot(snapshot);
 }
 
 void RestoreEditorSavedCfgsOnProcessDetach() {
-    if (!gDesiredCfgLockInitialized) return;
-
-    RestoreEditorSavedCfgsSnapshot(gDesiredCfgStates);
+    // Detach uses the same expiring snapshots so an old editor snapshot cannot
+    // overwrite config changes made later in the native BlueStacks controls editor.
+    RestoreEditorSavedCfgs();
 }
 
 uintptr_t ModuleAddressFromRva(HMODULE hMod, uintptr_t rva) {
@@ -1957,11 +2948,17 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
 
     double edgeThreshold = gMOBASkillEdgeThresholdPercent;
     double maxAimBias = gMOBASkillMaxAimXBiasPercent;
+    double aimBiasReferenceLength = gMOBASkillAimBiasReferenceLengthPercent;
     double leftEdge = gMOBASkillLeftEdgeXPercent;
     double rightEdge = gMOBASkillRightEdgeXPercent;
     double debugConsoleEnabled = gDebugConsoleEnabled ? 1.0 : 0.0;
     double customCursorEnabled = gCustomCursorEnabled ? 1.0 : 0.0;
     double imageMarkerProbeEnabled = gImageMarkerProbeEnabled ? 1.0 : 0.0;
+    double mobaSkillDebugOutputEnabled = gMOBASkillDebugOutputEnabled ? 1.0 : 0.0;
+    double imgdMatchDebugOutputEnabled = gImgdMatchDebugOutputEnabled ? 1.0 : 0.0;
+    double imgdColorSlotFallbackEnabled = gImgdColorSlotFallbackEnabled ? 1.0 : 0.0;
+    double imgdColorMatchIgnoreAlpha = gImgdColorMatchIgnoreAlpha ? 1.0 : 0.0;
+    double imgdMinTextureSize = static_cast<double>(gImgdMinTextureSize);
     uint32_t imageMarkerProbeColor = gImageMarkerProbeColor;
     std::string customCursorMousePath = gCustomCursorMousePath;
     std::string customCursorMobaPath = gCustomCursorMobaPath;
@@ -1973,10 +2970,16 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     foundAny |= ExtractJsonNumber(json, "gDebugConsoleEnabled", &debugConsoleEnabled);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillEdgeThresholdPercent", &edgeThreshold);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillMaxAimXBiasPercent", &maxAimBias);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillAimBiasReferenceLengthPercent", &aimBiasReferenceLength);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillLeftEdgeXPercent", &leftEdge);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillRightEdgeXPercent", &rightEdge);
     foundAny |= ExtractJsonNumber(json, "gCustomCursorEnabled", &customCursorEnabled);
     foundAny |= ExtractJsonNumber(json, "gImageMarkerProbeEnabled", &imageMarkerProbeEnabled);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillDebugOutputEnabled", &mobaSkillDebugOutputEnabled);
+    foundAny |= ExtractJsonNumber(json, "gImgdMatchDebugOutputEnabled", &imgdMatchDebugOutputEnabled);
+    foundAny |= ExtractJsonNumber(json, "gImgdColorSlotFallbackEnabled", &imgdColorSlotFallbackEnabled);
+    foundAny |= ExtractJsonNumber(json, "gImgdColorMatchIgnoreAlpha", &imgdColorMatchIgnoreAlpha);
+    foundAny |= ExtractJsonNumber(json, "gImgdMinTextureSize", &imgdMinTextureSize);
     foundAny |= ExtractJsonUInt32(json, "gImageMarkerProbeColor", &imageMarkerProbeColor);
     foundAny |= ExtractJsonString(json, "gCustomCursorMousePath", &customCursorMousePath);
     foundAny |= ExtractJsonString(json, "gCustomCursorMobaPath", &customCursorMobaPath);
@@ -1991,10 +2994,16 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
 
     gMOBASkillEdgeThresholdPercent = ClampDouble(edgeThreshold, 1.0, 50.0);
     gMOBASkillMaxAimXBiasPercent = ClampDouble(maxAimBias, 0.0, 30.0);
+    gMOBASkillAimBiasReferenceLengthPercent = ClampDouble(aimBiasReferenceLength, 1.0, 100.0);
     gMOBASkillLeftEdgeXPercent = ClampDouble(leftEdge, 0.0, 99.0);
     gMOBASkillRightEdgeXPercent = ClampDouble(rightEdge, gMOBASkillLeftEdgeXPercent + 1.0, 100.0);
     gDebugConsoleEnabled = debugConsoleEnabled != 0.0;
     gCustomCursorEnabled = customCursorEnabled != 0.0;
+    gMOBASkillDebugOutputEnabled = mobaSkillDebugOutputEnabled != 0.0;
+    gImgdMatchDebugOutputEnabled = imgdMatchDebugOutputEnabled != 0.0;
+    gImgdColorSlotFallbackEnabled = imgdColorSlotFallbackEnabled != 0.0;
+    gImgdColorMatchIgnoreAlpha = imgdColorMatchIgnoreAlpha != 0.0;
+    gImgdMinTextureSize = static_cast<int>(ClampDouble(imgdMinTextureSize, 1.0, 64.0));
     bool previousImageMarkerProbeEnabled = gImageMarkerProbeEnabled;
     uint32_t previousImageMarkerProbeColor = gImageMarkerProbeColor;
     gImageMarkerProbeEnabled = imageMarkerProbeEnabled != 0.0;
@@ -2015,10 +3024,11 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     ReloadCustomCursors();
 
     DebugPrint(
-        "Wrapper settings loaded: debugConsole=%d MOBASkill strength=%.2f edgeWidth=%.2f anchors=(%.2f, %.2f) customCursor=%d mouse=%s moba=%s mobaRight=%s blank=%s\n",
+        "Wrapper settings loaded: debugConsole=%d MOBASkill strength=%.2f edgeWidth=%.2f biasRef=%.2f anchors=(%.2f, %.2f) customCursor=%d mouse=%s moba=%s mobaRight=%s blank=%s\n",
         static_cast<int>(gDebugConsoleEnabled),
         gMOBASkillMaxAimXBiasPercent,
         gMOBASkillEdgeThresholdPercent,
+        gMOBASkillAimBiasReferenceLengthPercent,
         gMOBASkillLeftEdgeXPercent,
         gMOBASkillRightEdgeXPercent,
         static_cast<int>(gCustomCursorEnabled),
@@ -2026,6 +3036,14 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
         gCustomCursorMobaPath.c_str(),
         gCustomCursorMobaRightPath.c_str(),
         gCustomCursorBlankPath.c_str());
+    DebugPrint(
+        "Wrapper debug output: imgdMatch=%d aim=%d imgdMinTexture=%d (effective %d) colorSlotFallback=%d ignoreAlpha=%d\n",
+        static_cast<int>(gImgdMatchDebugOutputEnabled),
+        static_cast<int>(gMOBASkillDebugOutputEnabled),
+        gImgdMinTextureSize,
+        EffectiveImgdMinTextureSize(),
+        static_cast<int>(gImgdColorSlotFallbackEnabled),
+        static_cast<int>(gImgdColorMatchIgnoreAlpha));
     if (gImageMarkerProbeEnabled) {
         DebugPrint(
             "Image marker probe enabled: color=0x%08X log=%s\n",
@@ -2234,10 +3252,11 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
     AppendStartupLogLine("MainThread entered");
     LoadWrapperSettings(GetBrawlStarsLiveCfgPath());
     DebugPrint("Config: save from cfg editor to reload Brawl Stars cfg from BlueStacks user file\n");
-    DebugPrint("Initial debugConsole %d, MOBASkill compensation strength %.2f, edge threshold %.2f\n",
+    DebugPrint("Initial debugConsole %d, MOBASkill compensation strength %.2f, edge threshold %.2f, bias reference length %.2f\n",
         static_cast<int>(gDebugConsoleEnabled),
         gMOBASkillMaxAimXBiasPercent,
-        gMOBASkillEdgeThresholdPercent);
+        gMOBASkillEdgeThresholdPercent,
+        gMOBASkillAimBiasReferenceLengthPercent);
 
     // Signature for BlueStacks Matcher Prologue
     // BlueStacks 5.22.286.1003 (11.4.2026): Imgd_FindColorMarkerTriangle = VA 0x140406210 (RVA 0x406210).
@@ -2266,6 +3285,7 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
     }
 
     if (targetFunc) {
+        gHdPlayerModuleBase = hMod;
         CreateThread(nullptr, 0, KmmLiveReloadThread, hMod, 0, nullptr);
 
         MH_STATUS status = MH_Initialize();
@@ -2350,6 +3370,138 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
                 DebugPrint("MOBASkill aim hook created at 0x%p\n", reinterpret_cast<void*>(aimFunc));
             }
         }
+
+        // Tiny-texture filter: skip CRC tracking for textures below the minimum
+        // size so 1-pixel / thin textures cannot participate in image detection.
+        std::vector<int> texImage2DSig = {
+            0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10,
+            0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x54, 0x41, 0x55,
+            0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x70, 0x45, 0x8b,
+            0xe8, 0x4c, 0x8b, 0xa4, 0x24, -1, 0x00, 0x00, 0x00, 0x48, 0x8b,
+            0x05, -1, -1, -1, -1
+        };
+        std::vector<int> texSubImage2DSig = {
+            0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10,
+            0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c, 0x24, 0x20,
+            0x41, 0x54, 0x48, 0x83, 0xec, 0x50, 0x41, 0x8b, 0xf0, 0x4c,
+            0x8b, 0xa4, 0x24, -1, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05,
+            -1, -1, -1, -1, 0x4c, 0x8b, 0x10
+        };
+        std::vector<int> compressedTexImage2DSig = {
+            0x48, 0x89, 0x5c, 0x24, -1, 0x48, 0x89, 0x6c, 0x24, -1,
+            0x48, 0x89, 0x74, 0x24, -1, 0x48, 0x89, 0x7c, 0x24, -1,
+            0x41, 0x56, 0x48, 0x83, 0xec, 0x50, 0x41, 0x8b, 0xe8
+        };
+        std::vector<int> compressedTexSubImage2DSig = {
+            0x48, 0x89, 0x5c, 0x24, -1, 0x48, 0x89, 0x6c, 0x24, -1,
+            0x48, 0x89, 0x74, 0x24, -1, 0x57, 0x48, 0x83, 0xec, 0x30,
+            0x41, 0x8b, 0xf0, 0x48, 0x8b, 0xac, 0x24
+        };
+
+        auto installPatternHook = [hMod](
+            const char* name,
+            const std::vector<int>& pattern,
+            void* detour,
+            void** original) {
+            uintptr_t address = FindPattern(hMod, pattern);
+            if (!address) {
+                // These hooks are optional diagnostics/mitigations; log instead
+                // of blocking startup with the offset-mismatch dialog.
+                DebugPrint("%s: signature was not found; feature disabled\n", name);
+                return;
+            }
+
+            MH_STATUS hookStatus = MH_CreateHook(
+                reinterpret_cast<void*>(address),
+                detour,
+                original);
+            if (hookStatus != MH_OK) {
+                std::string label = std::string("MH_CreateHook ") + name;
+                LogHookError(label.c_str(), hookStatus);
+            } else {
+                DebugPrint("%s hook created at 0x%p\n", name, reinterpret_cast<void*>(address));
+            }
+        };
+
+        installPatternHook(
+            "imgdOnTexImage2D",
+            texImage2DSig,
+            reinterpret_cast<void*>(&CustomImgdOnTexImage2D),
+            reinterpret_cast<void**>(&pOriginalImgdOnTexImage2D));
+        installPatternHook(
+            "imgdOnTexSubImage2D",
+            texSubImage2DSig,
+            reinterpret_cast<void*>(&CustomImgdOnTexSubImage2D),
+            reinterpret_cast<void**>(&pOriginalImgdOnTexSubImage2D));
+        installPatternHook(
+            "imgdOnCompressedTexImage2D",
+            compressedTexImage2DSig,
+            reinterpret_cast<void*>(&CustomImgdOnCompressedTexImage2D),
+            reinterpret_cast<void**>(&pOriginalImgdOnCompressedTexImage2D));
+        installPatternHook(
+            "imgdOnCompressedTexSubImage2D",
+            compressedTexSubImage2DSig,
+            reinterpret_cast<void*>(&CustomImgdOnCompressedTexSubImage2D),
+            reinterpret_cast<void**>(&pOriginalImgdOnCompressedTexSubImage2D));
+
+        // Capture the TextureCoord triangle for the vertex color diagnostics
+        // (section 3c).
+        std::vector<int> detectFromVertexDataSig = {
+            0x48, 0x89, 0x5C, 0x24, -1, 0x48, 0x89, 0x6C, 0x24, -1,
+            0x48, 0x89, 0x74, 0x24, -1, 0x57, 0x48, 0x83, 0xEC, 0x50,
+            0x80, 0x79
+        };
+        installPatternHook(
+            "imgdDetectFromVertexData",
+            detectFromVertexDataSig,
+            reinterpret_cast<void*>(&CustomImgdDetectFromVertexData),
+            reinterpret_cast<void**>(&pOriginalImgdDetectFromVertexData));
+
+        // Not hooked: called directly by the diagnostics to fetch the color
+        // attribute state (slot 3) of the active detect context.
+        std::vector<int> getAttribStateSig = {
+            0x89, 0x54, 0x24, -1, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48,
+            0x8B, 0xD9, 0xE8
+        };
+        uintptr_t getAttribStateFunc = FindPattern(hMod, getAttribStateSig);
+        if (getAttribStateFunc) {
+            pImgdGetVertexAttribState =
+                reinterpret_cast<ImgdGetVertexAttribStateFn>(getAttribStateFunc);
+            DebugPrint(
+                "imgdGetVertexAttribState resolved at 0x%p\n",
+                reinterpret_cast<void*>(getAttribStateFunc));
+        } else {
+            DebugPrint(
+                "imgdGetVertexAttribState: signature was not found; IMGD color diagnostics disabled\n");
+        }
+
+        // IMGD match descriptor logging. The prologue is shared by several
+        // template instantiations, so the signature must run through the full
+        // hash loop to stay unique.
+        std::vector<int> imgdFindOrAddSig = {
+            0x48, 0x89, 0x5c, 0x24, -1, 0x48, 0x89, 0x6c, 0x24, -1,
+            0x48, 0x89, 0x74, 0x24, -1, 0x57, 0x41, 0x54, 0x41, 0x55,
+            0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x40, 0x49, 0x8b,
+            0xd8, 0x4c, 0x8b, 0xfa, 0x4c, 0x8b, 0xe9, 0x4d, 0x8b, 0x50,
+            -1, 0x49, 0x83, 0x78, -1, -1, 0x72, -1, 0x4d, 0x8b, 0x00,
+            0x48, 0xbf, 0x25, 0x23, 0x22, 0x84, 0xe4, 0x9c, 0xf2, 0xcb,
+            0x45, 0x33, 0xe4, 0x45, 0x8b, 0xcc, 0x4d, 0x85, 0xd2, 0x74,
+            -1, 0x48, 0xb9, 0xb3, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, 0x0f, 0x1f, 0x40, -1, 0x66, 0x66, 0x0f, 0x1f, 0x84,
+            0x00, -1, -1, -1, -1, 0x43, 0x0f, 0xb6, 0x04, 0x01, 0x48,
+            0x33, 0xf8, 0x48, 0x0f, 0xaf, 0xf9, 0x49, 0xff, 0xc1, 0x4d,
+            0x3b, 0xca, 0x72, -1, 0x4c, 0x8b, 0xcf, 0x4c, 0x8b, 0xc3,
+            0x48, 0x8d, 0x54, 0x24, -1, 0x49, 0x8b, 0xcd, 0xe8, -1,
+            -1, -1, -1, 0x48, 0x8b, 0x44, 0x24, -1, 0x48, 0x85, 0xc0,
+            0x74, -1, 0x49, 0x89, 0x07, 0x45, 0x88, 0x67, -1, 0xe9,
+            -1, -1, -1, -1, 0x48, 0xb8, 0x55, 0x55, 0x55, 0x55, 0x55,
+            0x55, 0x55, 0x05
+        };
+        installPatternHook(
+            "stdUnorderedMapFindOrAdd",
+            imgdFindOrAddSig,
+            reinterpret_cast<void*>(&CustomStdUnorderedMapFindOrAdd),
+            reinterpret_cast<void**>(&pOriginalStdUnorderedMapFindOrAdd));
 
         status = MH_EnableHook(MH_ALL_HOOKS);
         if (status != MH_OK) {

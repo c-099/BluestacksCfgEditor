@@ -113,13 +113,20 @@ internal static class ConfigDefinitions
         new("gDebugConsoleEnabled", 0.0),
         new("gMOBASkillEdgeThresholdPercent", 25.0),
         new("gMOBASkillMaxAimXBiasPercent", 1.5),
+        new("gMOBASkillAimBiasReferenceLengthPercent", 25.0),
         new("gMOBASkillLeftEdgeXPercent", 9.8),
         new("gMOBASkillRightEdgeXPercent", 90.2),
         new("gCustomCursorEnabled", 0.0),
+        new("gMOBASkillDebugOutputEnabled", 1.0),
+        new("gImgdMatchDebugOutputEnabled", 1.0),
+        new("gImgdColorSlotFallbackEnabled", 1.0),
+        new("gImgdColorMatchIgnoreAlpha", 1.0),
+        new("gImgdMinTextureSize", 4.0),
     ];
 
     internal static readonly IReadOnlyList<string> ObsoleteWrapperSettings =
     [
+        "gImgdFilterOnePixelTextures",
         "gMOBASkillAimYBiasScaleStartPercent",
         "gMOBASkillAimYBiasScaleEndPercent",
         "gMOBASkillAimYBiasMinScale",
