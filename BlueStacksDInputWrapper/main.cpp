@@ -325,7 +325,7 @@ constexpr unsigned int kImapSpace = 20;
 constexpr unsigned int kImapRightButton = 132;
 constexpr unsigned int kImapKeyDown = 1;
 constexpr unsigned int kImapKeyUp = 2;
-constexpr ULONGLONG kDefaultMOBASkillRechargeDelayMs = 100;
+constexpr ULONGLONG kDefaultMOBASkillRechargeDelayMs = 50;
 
 using MOBASkillKeyEventFn = int (*)(void*, unsigned int, unsigned int);
 struct ImapBinding {
@@ -377,12 +377,12 @@ constexpr double kMOBASkillScreenPercentMax = 100.0;
 // Shorter and longer aim vectors scale the bias so the angular correction stays
 // roughly constant instead of shrinking as the aim line grows.
 constexpr double kMOBASkillAimBiasMaxLengthScale = 4.0;
-double gMOBASkillAimBiasReferenceLengthPercent = 25.0;
-constexpr double kMOBASkillDefaultSouthReachScale = 18.0 / 13.5;
+double gMOBASkillAimBiasReferenceLengthPercent = 15.0;
+constexpr double kMOBASkillDefaultSouthReachScale = 1.46;
 double gMOBASkillSouthReachScale = kMOBASkillDefaultSouthReachScale;
 constexpr double kMOBASkillDefaultNorthDiagonalCorrectionDegrees = 2.0;
 double gMOBASkillNorthDiagonalCorrectionDegrees = kMOBASkillDefaultNorthDiagonalCorrectionDegrees;
-constexpr double kMOBASkillDefaultHorizontalCorrectionDegrees = 2.0;
+constexpr double kMOBASkillDefaultHorizontalCorrectionDegrees = 1.4;
 double gMOBASkillHorizontalCorrectionDegrees = kMOBASkillDefaultHorizontalCorrectionDegrees;
 
 
@@ -390,30 +390,34 @@ double gMOBASkillHorizontalCorrectionDegrees = kMOBASkillDefaultHorizontalCorrec
 
 
 
-double gMOBASkillShortAimNorthScale = 1.3333333333333333;
-double gMOBASkillShortAimSouthScale = 1.3333333333333333;
-double gMOBASkillShortAimNorthFadeEnd = 12.0;
-double gMOBASkillShortAimSouthFadeEnd = 12.0;
+constexpr double kMOBASkillDefaultShortAimNorthScale = 1.55;
+double gMOBASkillShortAimNorthScale = kMOBASkillDefaultShortAimNorthScale;
+constexpr double kMOBASkillDefaultShortAimSouthScale = 1.1;
+double gMOBASkillShortAimSouthScale = kMOBASkillDefaultShortAimSouthScale;
+constexpr double kMOBASkillDefaultShortAimNorthFadeEnd = 9.0;
+double gMOBASkillShortAimNorthFadeEnd = kMOBASkillDefaultShortAimNorthFadeEnd;
+constexpr double kMOBASkillDefaultShortAimSouthFadeEnd = 5.0;
+double gMOBASkillShortAimSouthFadeEnd = kMOBASkillDefaultShortAimSouthFadeEnd;
 
 double gMOBASkillEdgeThresholdPercent = 35.0;
-double gMOBASkillMaxAimXBiasPercent = 1.1;
+double gMOBASkillMaxAimXBiasPercent = 1.5;
 DWORD gMOBASkillLastDebugPrintTick = 0;
 double gMOBASkillLeftEdgeXPercent = 11.2;
 double gMOBASkillRightEdgeXPercent = 88.8;
 bool gMOBASkillDebugOutputEnabled = true;
-bool gImgdMatchDebugOutputEnabled = true;
+bool gImgdMatchDebugOutputEnabled = false;
 int gImgdMinTextureSize = 64;
-int gImgdDetectThrottleMs = 200;
+int gImgdDetectThrottleMs = 50;
 HMODULE gHdPlayerModuleBase = nullptr;
-bool gDebugConsoleEnabled = false;
+bool gDebugConsoleEnabled = true;
 bool gDebugConsoleAttached = false;
 bool gHookResolutionErrorShown = false;
-bool gCustomCursorEnabled = false;
+bool gCustomCursorEnabled = true;
 bool gImageMarkerProbeEnabled = false;
 uint32_t gImageMarkerProbeColor = 0x48E03400;
-std::string gCustomCursorMousePath;
-std::string gCustomCursorMobaPath;
-std::string gCustomCursorMobaRightPath;
+std::string gCustomCursorMousePath = R"(D:\Downloads\xhairs\ninenines\thickgreenblackoutline.ani)";
+std::string gCustomCursorMobaPath = R"(D:\Downloads\xhairs\ninenines\thickgreenblackoutline.ani)";
+std::string gCustomCursorMobaRightPath = R"(D:\Downloads\xhairs\ninenines\thickgreenblackoutline_ONon.ani)";
 std::string gCustomCursorBlankPath;
 std::string gImageMarkerProbeLogPath;
 HCURSOR gCustomCursorMouseHandle = nullptr;
@@ -3295,10 +3299,10 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     double southReachScale = kMOBASkillDefaultSouthReachScale;
     double northDiagonalCorrection = kMOBASkillDefaultNorthDiagonalCorrectionDegrees;
     double horizontalCorrection = kMOBASkillDefaultHorizontalCorrectionDegrees;
-    double shortAimNorthScale = 1.3333333333333333;
-    double shortAimSouthScale = 1.3333333333333333;
-    double shortAimNorthFadeEnd = 12.0;
-    double shortAimSouthFadeEnd = 12.0;
+    double shortAimNorthScale = kMOBASkillDefaultShortAimNorthScale;
+    double shortAimSouthScale = kMOBASkillDefaultShortAimSouthScale;
+    double shortAimNorthFadeEnd = kMOBASkillDefaultShortAimNorthFadeEnd;
+    double shortAimSouthFadeEnd = kMOBASkillDefaultShortAimSouthFadeEnd;
     double leftEdge = gMOBASkillLeftEdgeXPercent;
     double rightEdge = gMOBASkillRightEdgeXPercent;
     double debugConsoleEnabled = gDebugConsoleEnabled ? 1.0 : 0.0;
@@ -3365,13 +3369,13 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     gMOBASkillHorizontalCorrectionDegrees = std::isfinite(horizontalCorrection)
         ? ClampDouble(horizontalCorrection, -15.0, 15.0) : kMOBASkillDefaultHorizontalCorrectionDegrees;
     gMOBASkillShortAimNorthScale = std::isfinite(shortAimNorthScale)
-        ? ClampDouble(shortAimNorthScale, 1.0, 3.0) : 1.3333333333333333;
+        ? ClampDouble(shortAimNorthScale, 1.0, 3.0) : kMOBASkillDefaultShortAimNorthScale;
     gMOBASkillShortAimSouthScale = std::isfinite(shortAimSouthScale)
-        ? ClampDouble(shortAimSouthScale, 1.0, 3.0) : 1.3333333333333333;
+        ? ClampDouble(shortAimSouthScale, 1.0, 3.0) : kMOBASkillDefaultShortAimSouthScale;
     gMOBASkillShortAimNorthFadeEnd = std::isfinite(shortAimNorthFadeEnd)
-        ? ClampDouble(shortAimNorthFadeEnd, 0.0, 100.0) : 12.0;
+        ? ClampDouble(shortAimNorthFadeEnd, 0.0, 100.0) : kMOBASkillDefaultShortAimNorthFadeEnd;
     gMOBASkillShortAimSouthFadeEnd = std::isfinite(shortAimSouthFadeEnd)
-        ? ClampDouble(shortAimSouthFadeEnd, 0.0, 100.0) : 12.0;
+        ? ClampDouble(shortAimSouthFadeEnd, 0.0, 100.0) : kMOBASkillDefaultShortAimSouthFadeEnd;
     gMOBASkillLeftEdgeXPercent = ClampDouble(leftEdge, 0.0, 99.0);
     gMOBASkillRightEdgeXPercent = ClampDouble(rightEdge, gMOBASkillLeftEdgeXPercent + 1.0, 100.0);
     gDebugConsoleEnabled = debugConsoleEnabled != 0.0;
@@ -3635,7 +3639,10 @@ void LogHookError(const char* step, MH_STATUS status) {
 
 DWORD WINAPI MainThread(LPVOID lpReserved) {
     AppendStartupLogLine("MainThread entered");
-    LoadWrapperSettings(GetBrawlStarsLiveCfgPath());
+    if (!LoadWrapperSettings(GetBrawlStarsLiveCfgPath())) {
+        UpdateDebugConsoleVisibility();
+        ReloadCustomCursors();
+    }
     DebugPrint("Config: save from cfg editor to reload Brawl Stars cfg from BlueStacks user file\n");
     DebugPrint("Initial debugConsole %d, MOBASkill compensation strength %.2f, edge threshold %.2f, bias reference length %.2f\n",
         static_cast<int>(gDebugConsoleEnabled),
