@@ -244,7 +244,7 @@ internal sealed class WrapperSettingsForm : Form
             return;
         }
 
-        if (!ValidateShortBoostSettings(values))
+        if (!ValidateMOBASkillSettings(values))
         {
             return;
         }
@@ -260,10 +260,11 @@ internal sealed class WrapperSettingsForm : Form
         Close();
     }
 
-    private bool ValidateShortBoostSettings(IReadOnlyDictionary<string, double> values)
+    private bool ValidateMOBASkillSettings(IReadOnlyDictionary<string, double> values)
     {
         (string Name, double Min, double Max)[] ranges =
         [
+            ("gMOBASkillRechargeDelayMs", 0, 10000),
             ("gMOBASkillShortAimNorthScale", 1, 3),
             ("gMOBASkillShortAimSouthScale", 1, 3),
             ("gMOBASkillShortAimNorthFadeEnd", 0, 100),

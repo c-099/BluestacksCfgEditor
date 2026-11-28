@@ -65,6 +65,7 @@ internal static class ConfigDefinitions
             ["MOBASkill"] =
             [
                 new("KeyActivate", FieldKind.String),
+                new("KeyActivate_alt1", FieldKind.String),
                 new("KeyCancel", FieldKind.String),
                 new("KeyAutocastToggle", FieldKind.String),
                 new("OriginX", FieldKind.Float),
@@ -94,6 +95,10 @@ internal static class ConfigDefinitions
                 new("CancelShowOnOverlayExpr", FieldKind.String),
                 new("SelectedSkillType", FieldKind.String),
             ],
+            ["Tap"] =
+            [
+                new("Key", FieldKind.String),
+            ],
             ["TapRepeat"] =
             [
                 new("Key", FieldKind.String),
@@ -111,6 +116,7 @@ internal static class ConfigDefinitions
     internal static readonly IReadOnlyList<WrapperSettingDefinition> WrapperSettings =
     [
         new("gDebugConsoleEnabled", 0.0),
+        new("gMOBASkillRechargeDelayMs", 100.0),
         new("gMOBASkillEdgeThresholdPercent", 25.0),
         new("gMOBASkillMaxAimXBiasPercent", 1.5),
         new("gMOBASkillAimBiasReferenceLengthPercent", 25.0),

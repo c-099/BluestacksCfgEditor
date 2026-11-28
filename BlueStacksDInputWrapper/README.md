@@ -103,6 +103,23 @@ BlueStacks computes MOBA skill aim through `ImapMOBASkillComputeAimCoords`. The
 wrapper hooks it, lets the original math run, then adjusts the aim endpoint: directional reach, north diagonal rotation, short-aim extension, and horizontal
 edge bias.
 
+### Space charge and right-click aim
+
+In the config editor, set the attack `MOBASkill` control's `KeyActivate` to
+`MouseRButton` and `KeyActivate_alt1` to `Space`. Clear the `Key` field on the
+separate Space Tap in the same scheme so both buttons share one skill touch. This binding
+pair enables the behavior on HD-Player 5.22.286.1003.
+
+Hold Space to charge at the center of the virtual stick. Right-click during
+the charge to start aiming with the same touch. Aim stays enabled for that
+shot. Releasing right-click fires at any aim length. If Space stays held after
+firing, the next charge
+starts at center after the delay in Wrapper Settings
+(`gMOBASkillRechargeDelayMs`, default `100` ms, range `0`–`10000` ms).
+Set it to `0` for immediate recharge once BlueStacks releases the shot.
+Releasing Space while charging at center fires the shot. Right-click by itself
+aims and fires as usual.
+
 ### Aim azimuth
 
 With the MOBA skill stick radius set to `13.5`, tune

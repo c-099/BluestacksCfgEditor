@@ -8,6 +8,7 @@
 #include <MinHook.h>
 #include <cstdio>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdarg>
 #include <cmath>
@@ -316,6 +317,60 @@ uint8_t CustomMatcher(ImgdState* state, int mode, short* outIdx, int p4, uint32_
 //   ImapMOBASkillComputeAimCoords    = VA 0x14046B8B0 (RVA 0x46B8B0)
 //   BlueStacksApplyCursorStyle       = VA 0x1401024F0 (RVA 0x1024F0)
 constexpr uintptr_t kMOBASkillComputeAimCoordsRva = 0x46B8B0;
+constexpr uintptr_t kMOBASkillKeyEventRva = 0xD9EF90;
+constexpr uintptr_t kMOBASkillTickRva = 0xDA0130;
+constexpr uintptr_t kImapBindingsHeldRva = 0x456CE0;
+constexpr uintptr_t kInputMapperStatePtrRva = 0x1F35308;
+constexpr unsigned int kImapSpace = 20;
+constexpr unsigned int kImapRightButton = 132;
+constexpr unsigned int kImapKeyDown = 1;
+constexpr unsigned int kImapKeyUp = 2;
+constexpr ULONGLONG kDefaultMOBASkillRechargeDelayMs = 100;
+
+using MOBASkillKeyEventFn = int (*)(void*, unsigned int, unsigned int);
+struct ImapBinding {
+    const unsigned int* begin;
+    const unsigned int* end;
+    const unsigned int* capacity;
+};
+
+struct ImapBindings {
+    const ImapBinding* begin;
+    const ImapBinding* end;
+};
+
+using ImapBindingsHeldFn = char (*)(const ImapBindings*);
+MOBASkillKeyEventFn pOriginalMOBASkillKeyEvent = nullptr;
+void (*pOriginalMOBASkillTick)(void*) = nullptr;
+ImapBindingsHeldFn pOriginalImapBindingsHeld = nullptr;
+const uint8_t* const* gInputMapperStatePtr = nullptr;
+std::atomic<void*> gCenteredMOBASkill = nullptr;
+std::atomic<void*> gPendingMOBASkillRecharge = nullptr;
+std::atomic<ULONGLONG> gMOBASkillRechargeDelayMs = kDefaultMOBASkillRechargeDelayMs;
+std::atomic<ULONGLONG> gMOBASkillRechargeDue = 0;
+thread_local const ImapBindings* gReleasedSkillBindings = nullptr;
+
+const ImapBindings* GetSpaceChargeBindings(const void* runtime) {
+    // Native KeyActivate contains two vectors of input IDs, primary and _alt1.
+    const auto* config = *reinterpret_cast<const uint8_t* const*>(
+        static_cast<const uint8_t*>(runtime) + 0xF8);
+    if (!config) return nullptr;
+    const auto* activate = reinterpret_cast<const ImapBindings*>(config + 0x168);
+    const auto* bindings = activate->begin;
+    if (bindings && activate->end == bindings + 2
+        && bindings[0].begin && bindings[0].end == bindings[0].begin + 1
+        && *bindings[0].begin == kImapRightButton
+        && bindings[1].begin && bindings[1].end == bindings[1].begin + 1
+        && *bindings[1].begin == kImapSpace) {
+        return activate;
+    }
+    return nullptr;
+}
+
+char CustomImapBindingsHeld(const ImapBindings* bindings) {
+    if (gReleasedSkillBindings && bindings == gReleasedSkillBindings) return 0;
+    return pOriginalImapBindingsHeld(bindings);
+}
 constexpr uintptr_t kBlueStacksApplyCursorRva = 0x1024F0;
 constexpr double kMOBASkillScreenPercentMax = 100.0;
 // Lateral aim bias is calibrated at this aim-vector length (screen percent).
@@ -700,6 +755,11 @@ void CustomMOBASkillComputeAimCoordsImpl(
         reinterpret_cast<uint8_t*>(skillRuntime) + 0xC8);
     double originYPercent = *reinterpret_cast<double*>(
         reinterpret_cast<uint8_t*>(skillRuntime) + 0xD0);
+    if (gCenteredMOBASkill.load() == skillRuntime && GetSpaceChargeBindings(skillRuntime)) {
+        *outAimX = originXPercent;
+        if (outAimY) *outAimY = originYPercent;
+        return;
+    }
     double aimDeltaXPercent = originalAimX - originXPercent;
     double aimDeltaYPercent = originalAimY - originYPercent;
     double aimLengthPercent = std::sqrt(
@@ -841,6 +901,117 @@ void CustomMOBASkillComputeAimCoords(
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         ReportHookResolutionError("ImapRtMOBASkill_computeAimCoords", "The hook hit an exception while handling the updated runtime layout.");
     }
+}
+
+void TryRechargeMOBASkill(void* runtime) {
+    if (gPendingMOBASkillRecharge.load() != runtime) return;
+
+    __try {
+        const auto state = *reinterpret_cast<const int*>(static_cast<const uint8_t*>(runtime) + 0x130);
+        if (state != 0) return;
+
+        // Start the delay after BlueStacks sends touch-up. The input mapper
+        // ticks enabled controls even while their skill is idle.
+        const auto delay = gMOBASkillRechargeDelayMs.load();
+        const auto now = GetTickCount64();
+        auto due = gMOBASkillRechargeDue.load();
+        if (!due && delay) {
+            gMOBASkillRechargeDue.compare_exchange_strong(due, now + delay);
+            return;
+        }
+        if (now < due) return;
+
+        void* pendingRuntime = runtime;
+        if (!gPendingMOBASkillRecharge.compare_exchange_strong(pendingRuntime, nullptr)) return;
+        const auto* activate = GetSpaceChargeBindings(runtime);
+        if (!activate) return;
+        const ImapBindings spaceOnly{activate->begin + 1, activate->end};
+        const ImapBindings rightButtonOnly{activate->begin, activate->begin + 1};
+        if (pOriginalImapBindingsHeld(&spaceOnly) && !pOriginalImapBindingsHeld(&rightButtonOnly)) {
+            gCenteredMOBASkill.store(runtime);
+            pOriginalMOBASkillKeyEvent(runtime, kImapKeyDown, kImapSpace);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ReportHookResolutionError("MOBASkill charge input", "Could not start the next charge.");
+    }
+}
+
+void CustomMOBASkillTick(void* runtime) {
+    pOriginalMOBASkillTick(runtime);
+    TryRechargeMOBASkill(runtime);
+}
+
+int CustomMOBASkillKeyEvent(void* runtime, unsigned int eventType, unsigned int key) {
+    bool startAiming = false;
+    const ImapBindings* releasedBindings = nullptr;
+    __try {
+        const auto* activate = (key == kImapSpace || key == kImapRightButton)
+            ? GetSpaceChargeBindings(runtime) : nullptr;
+        if (activate && key == kImapRightButton && eventType == kImapKeyUp
+            && pOriginalImapBindingsHeld) {
+            const ImapBindings spaceOnly{activate->begin + 1, activate->end};
+            if (pOriginalImapBindingsHeld(&spaceOnly)) {
+                releasedBindings = activate;
+                const auto state = *reinterpret_cast<const int*>(static_cast<const uint8_t*>(runtime) + 0x130);
+                if (pOriginalMOBASkillTick && (state == 1 || state == 2)) {
+                    gMOBASkillRechargeDue.store(0);
+                    gPendingMOBASkillRecharge.store(runtime);
+                }
+            }
+        } else if (activate && key == kImapSpace && gPendingMOBASkillRecharge.load() == runtime) {
+            if (eventType == kImapKeyUp) {
+                void* pendingRuntime = runtime;
+                gPendingMOBASkillRecharge.compare_exchange_strong(pendingRuntime, nullptr);
+            }
+            return 0;
+        } else if (activate && eventType != kImapKeyUp) {
+            const auto state = *reinterpret_cast<int*>(static_cast<uint8_t*>(runtime) + 0x130);
+            if (key == kImapSpace && (state == 0 || state == 3)) {
+                gCenteredMOBASkill.store(runtime);
+            } else if (key == kImapRightButton) {
+                void* pendingRuntime = runtime;
+                gPendingMOBASkillRecharge.compare_exchange_strong(pendingRuntime, nullptr);
+                void* centeredRuntime = runtime;
+                startAiming = gCenteredMOBASkill.compare_exchange_strong(centeredRuntime, nullptr);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ReportHookResolutionError("MOBASkill charge input", "Could not read the skill binding.");
+    }
+
+    // BlueStacks normally keeps the skill held as long as either binding is down.
+    // Let its ordinary button-up code finish this touch even if Space remains down.
+    const auto* previousReleasedBindings = gReleasedSkillBindings;
+    int result;
+    __try {
+        if (releasedBindings) gReleasedSkillBindings = releasedBindings;
+        result = pOriginalMOBASkillKeyEvent(runtime, eventType, key);
+    } __finally {
+        gReleasedSkillBindings = previousReleasedBindings;
+    }
+    if (releasedBindings) TryRechargeMOBASkill(runtime);
+    if (!startAiming) return result;
+
+    __try {
+        auto* skill = static_cast<uint8_t*>(runtime);
+        auto& state = *reinterpret_cast<int*>(skill + 0x130);
+        const auto* mapper = *gInputMapperStatePtr;
+        if (mapper && (state == 1 || state == 2)) {
+            // Refresh the target on the click itself, even if the mouse is stationary.
+            CustomMOBASkillComputeAimCoords(
+                runtime,
+                *reinterpret_cast<const int*>(mapper + 0x50),
+                *reinterpret_cast<const int*>(mapper + 0x54),
+                reinterpret_cast<double*>(skill + 0x138),
+                reinterpret_cast<double*>(skill + 0x140),
+                0);
+            // State 2 waits for mouse movement. State 1 advances toward the new target.
+            state = 1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ReportHookResolutionError("MOBASkill charge input", "Could not refresh the aim target.");
+    }
+    return result;
 }
 
 uintptr_t FindPattern(HMODULE hMod, const std::vector<int>& pattern) {
@@ -3117,6 +3288,7 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
         return false;
     }
 
+    double rechargeDelayMs = static_cast<double>(kDefaultMOBASkillRechargeDelayMs);
     double edgeThreshold = gMOBASkillEdgeThresholdPercent;
     double maxAimBias = gMOBASkillMaxAimXBiasPercent;
     double aimBiasReferenceLength = gMOBASkillAimBiasReferenceLengthPercent;
@@ -3147,6 +3319,7 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     bool foundAny = false;
 
     foundAny |= ExtractJsonNumber(json, "gDebugConsoleEnabled", &debugConsoleEnabled);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillRechargeDelayMs", &rechargeDelayMs);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillEdgeThresholdPercent", &edgeThreshold);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillMaxAimXBiasPercent", &maxAimBias);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillAimBiasReferenceLengthPercent", &aimBiasReferenceLength);
@@ -3179,6 +3352,9 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
         return false;
     }
 
+    gMOBASkillRechargeDelayMs.store(std::isfinite(rechargeDelayMs)
+        ? static_cast<ULONGLONG>(std::round(ClampDouble(rechargeDelayMs, 0.0, 10000.0)))
+        : kDefaultMOBASkillRechargeDelayMs);
     gMOBASkillEdgeThresholdPercent = ClampDouble(edgeThreshold, 1.0, 50.0);
     gMOBASkillMaxAimXBiasPercent = ClampDouble(maxAimBias, 0.0, 30.0);
     gMOBASkillAimBiasReferenceLengthPercent = ClampDouble(aimBiasReferenceLength, 1.0, 100.0);
@@ -3578,6 +3754,59 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
                 LogHookError("MH_CreateHook CustomMOBASkillComputeAimCoords", status);
             } else {
                 DebugPrint("MOBASkill aim hook created at 0x%p\n", reinterpret_cast<void*>(aimFunc));
+                // Charge-to-aim also depends on this version's key handler and mapper layout.
+                const auto base = reinterpret_cast<uintptr_t>(hMod);
+                constexpr uint8_t keyEventSignature[] = {
+                    0x48, 0x89, 0x5C, 0x24, 0x20, 0x44, 0x89, 0x44, 0x24, 0x18,
+                    0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+                    0x48, 0x8D, 0x6C, 0x24, 0xD9, 0x48, 0x81, 0xEC, 0xA0, 0, 0, 0
+                };
+                constexpr uint8_t bindingsHeldSignature[] = {
+                    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10,
+                    0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20,
+                    0x41, 0x56, 0x4C, 0x8B, 0x11, 0x48, 0x8B, 0x69, 0x08, 0x4C, 0x3B, 0xD5
+                };
+                constexpr uint8_t skillTickSignature[] = {
+                    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x18,
+                    0x48, 0x89, 0x78, 0x20, 0x41, 0x56, 0x48, 0x81, 0xEC, 0xE0, 0, 0, 0,
+                    0x0F, 0x29, 0x70, 0xE8, 0x0F, 0x29, 0x78, 0xD8
+                };
+                auto* keyEvent = reinterpret_cast<void*>(base + kMOBASkillKeyEventRva);
+                if (aimFunc == base + kMOBASkillComputeAimCoordsRva
+                    && IsRvaInsideModule(hMod, kInputMapperStatePtrRva + sizeof(void*) - 1)
+                    && std::memcmp(keyEvent, keyEventSignature, sizeof(keyEventSignature)) == 0) {
+                    gInputMapperStatePtr = reinterpret_cast<const uint8_t* const*>(
+                        base + kInputMapperStatePtrRva);
+                    status = MH_CreateHook(keyEvent, &CustomMOBASkillKeyEvent,
+                        reinterpret_cast<void**>(&pOriginalMOBASkillKeyEvent));
+                    if (status != MH_OK) {
+                        LogHookError("MH_CreateHook CustomMOBASkillKeyEvent", status);
+                    } else {
+                        auto* bindingsHeld = reinterpret_cast<void*>(base + kImapBindingsHeldRva);
+                        if (std::memcmp(bindingsHeld, bindingsHeldSignature, sizeof(bindingsHeldSignature)) == 0) {
+                            status = MH_CreateHook(bindingsHeld, &CustomImapBindingsHeld,
+                                reinterpret_cast<void**>(&pOriginalImapBindingsHeld));
+                            if (status != MH_OK) {
+                                LogHookError("MH_CreateHook CustomImapBindingsHeld", status);
+                            }
+                        } else {
+                            DebugPrint("MOBASkill right-click release unavailable for this HD-Player layout.\n");
+                        }
+                        auto* skillTick = reinterpret_cast<void*>(base + kMOBASkillTickRva);
+                        if (pOriginalImapBindingsHeld
+                            && std::memcmp(skillTick, skillTickSignature, sizeof(skillTickSignature)) == 0) {
+                            status = MH_CreateHook(skillTick, &CustomMOBASkillTick,
+                                reinterpret_cast<void**>(&pOriginalMOBASkillTick));
+                            if (status != MH_OK) {
+                                LogHookError("MH_CreateHook CustomMOBASkillTick", status);
+                            }
+                        } else {
+                            DebugPrint("MOBASkill automatic recharge unavailable for this HD-Player layout.\n");
+                        }
+                    }
+                } else {
+                    DebugPrint("MOBASkill charge-to-aim unavailable for this HD-Player layout.\n");
+                }
             }
         }
 
