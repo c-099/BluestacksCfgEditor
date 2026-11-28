@@ -81,13 +81,131 @@ Two related wrapper settings:
   ignores the alpha byte of both the cfg `MatchColor` and the vertex color, so
   pulsing/animated tints keep matching.
 
+## Image Detection Throttle
+
+BlueStacks re-arms its image detection pass every 200 ms inside
+`imgdOnFrameEnd` (`cmp rcx, 30D40h`, 200000 us). The wrapper setting
+`gImgdDetectThrottleMs` (default `200`) rewrites that immediate at startup and
+whenever the wrapper settings reload:
+
+- lower values (for example `50`) check images more often;
+- `0` runs the pass on every frame where detection is pending;
+- higher values reduce detection frequency.
+
+The wrapper locates the compare through the `imgdOnFrameEnd` prologue, with the
+verified RVA `0x400E24` as a fallback. If the instruction cannot be located, the
+BlueStacks default is left untouched and the wrapper logs it to the debug
+console. Values are clamped to `0`-`10000` ms.
+
 ## MOBA Skill Aim Compensation
 
 BlueStacks computes MOBA skill aim through `ImapMOBASkillComputeAimCoords`. The
-wrapper hooks it, lets the original math run, then shifts only the X component
-of the aim endpoint when the character is inside a horizontal edge zone. This
-counters the aim drifting toward the screen interior when the character stands
-against an edge.
+wrapper hooks it, lets the original math run, then adjusts the aim endpoint: an
+angle-ramped offset on Y, plus a positional edge term on X near a horizontal
+screen edge.
+
+### Aim azimuth
+
+The angle-ramped terms use the signed aim azimuth:
+
+```text
+azimuth = atan2(aimDeltaX, -aimDeltaY)   // 0 = forward, 90 = horizontal, 180 = straight down
+```
+
+`SmoothPulse(start, full, end, azimuth)` fades in over `start..full` and back out
+over `full..end`, so the term is zero outside `start..end` and peaks at `full`.
+
+### Vertical (cursor offset) correction
+
+Each axis has an up/forward ramp and a downward ramp. Both ramps are evaluated
+against `|azimuth|` and added together; there is no hard switch at horizontal, so
+the correction fades in smoothly as the aim moves from `90` toward straight down.
+
+```text
+xUp    = SmoothPulse(XStart, XFull, XEnd, |azimuth|)
+xDown  = SmoothPulse(XDownStart, XDownFull, XDownEnd, |azimuth|)
+
+yUp    = SmoothPulse(YStart, YFull, YEnd, |azimuth|)
+yDown  = SmoothPulse(YDownStart, YDownFull, YDownEnd, |azimuth|)
+
+outAimX += sign(aimDeltaX) *
+           (gMOBASkillCorrectX * xUp + gMOBASkillCorrectXDown * xDown) * aimLengthScale
+outAimY += gMOBASkillCorrectY * yUp + gMOBASkillCorrectYDown * yDown
+```
+
+`gMOBASkillCorrectX` / `gMOBASkillCorrectY` scale the up/forward terms, while
+`gMOBASkillCorrectXDown` / `gMOBASkillCorrectYDown` scale the downward terms, so
+each direction can have a different correction strength. They default to the same
+values (`1.8` for X, `0.5` for Y), which preserves the previous behavior.
+
+The defaults `55 / 90 / 115` for `YStart / YFull / YEnd` leave straight-forward
+(`0`) and straight-down (`180`) aim untouched while counteracting the aim line
+sitting above the cursor around horizontal aim. The defaults `90 / 135 / 180` for
+`YDownStart / YDownFull / YDownEnd` fade the downward term in at horizontal, peak
+it around `135`, and fade it back out at straight down.
+
+Short, near-vertical shots get an extra Y boost so the aim line catches up to the
+cursor. The boost is strongest at straight up and for short aim vectors, and fades
+out by `YUpBoostEnd` (angle) and `YUpBoostLengthEnd` (aim length):
+
+```text
+yUpBoost = YUpBoost
+         * (1 - SmoothStep(YUpBoostStart, YUpBoostEnd, |azimuth|))
+         * (1 - SmoothStep(YUpBoostLengthStart, YUpBoostLengthEnd, aimLength))
+
+outAimY += sign(aimDeltaY) * yUpBoost   // extends the aim along its direction
+```
+
+The defaults are `0 / 45` for the angle and `0 / 12` for the aim length, with a
+strength of `4`. A negative `gMOBASkillCorrectYUpBoost` reverses the correction.
+Both ranges must satisfy `Start < End`.
+
+Short, near-horizontal shots get the same treatment on X. The boost peaks at
+horizontal aim and fades out toward vertical aim and as the aim vector grows:
+
+```text
+xShortAimBoost = XShortAimBoost
+               * SmoothPulse(XShortAimBoostStart, XShortAimBoostFull, XShortAimBoostEnd, |azimuth|)
+               * (1 - SmoothStep(XShortAimBoostLengthStart, XShortAimBoostLengthEnd, aimLength))
+
+outAimX += sign(aimDeltaX) * xShortAimBoost
+```
+
+The defaults are `45 / 90 / 135` for the angle pulse and `0 / 8` for the aim
+length, with a strength of `4`. A negative `gMOBASkillCorrectXShortAimBoost`
+reverses the correction. The angle pulse must satisfy `Start < Full < End` and the
+length range `Start < End`.
+
+The X correction uses the same pattern with `XStart / XFull / XEnd` and
+`XDownStart / XDownFull / XDownEnd`. The default X-down ramp is
+`70 / 90 / 180`: it peaks at horizontal (`90`), fades to zero toward straight
+down (`180`), and fades back in below `90` so the transition into the downward
+term is smooth.
+
+The whole X correction is additionally multiplied by a pair of vertical fades so
+it is zero at both straight up (`0`) and straight down (`180`) regardless of the
+up/down ramps:
+
+```text
+xVerticalFade   = 1 - SmoothStep(XVerticalFadeStart, XVerticalFadeEnd, |azimuth|)
+xUpVerticalFade = SmoothStep(XUpVerticalFadeStart, XUpVerticalFadeEnd, |azimuth|)
+```
+
+The down fade defaults to `160 / 180`: the X correction stays at full strength
+until `160`, then fades to zero by `180`. The up fade defaults to `0 / 90`: it is
+zero at straight up, then ramps back to full strength by horizontal. This removes
+the left/right jitter that appears when `aimDeltaX` approaches zero while aiming
+straight up or straight down.
+
+All four ramps must satisfy `Start < Full < End`. Invalid values are logged by the
+wrapper and rejected by the Wrapper Settings dialog, because `Start > Full` makes
+the pulse evaluate to zero for the whole range.
+
+### Edge correction
+
+The edge term shifts only the X component when the character is inside a
+horizontal edge zone. This counters the aim drifting toward the screen interior
+when the character stands against an edge.
 
 The correction ramps linearly from `0` at the inner end of the zone to full
 strength at the edge anchor:
@@ -99,15 +217,15 @@ right zone: [gMOBASkillRightEdgeXPercent - gMOBASkillEdgeThresholdPercent, gMOBA
 
 `gMOBASkillMaxAimXBiasPercent` is the lateral offset at
 `gMOBASkillAimBiasReferenceLengthPercent` (default `25`) of aim-vector length.
-The offset is scaled by `aimLength / referenceLength` (capped at `4x`) so the
-angular correction stays roughly constant: without the scale, the same percent
-offset rotates long aim vectors much less than short ones. Downward aim
+The offset is multiplied by `aimLength / referenceLength` (capped at `4x`) so
+the angular correction stays roughly constant: without the scale, the same
+percent offset rotates long aim vectors much less than short ones. Downward aim
 (`aimDeltaY > 0`) reverses the offset direction to match the flipped aim.
 
-The wrapper debug line reports the inputs and the applied offset:
+The wrapper debug line reports the inputs and the applied offsets:
 
 ```text
-MOBASkill pos=... aimDelta=... closeness=0.99 reversedDown=0 xBias=0.99 aimLen=25.58 lengthScale=1.02 ...
+MOBASkill pos=... aimDelta=... edgeZones=(...) aim=(...)->(...) xBias=0.99 aimLen=25.58 lengthScale=1.02 azimuthDeg=4.42 ystrength=0.50
 ```
 
 ## Build

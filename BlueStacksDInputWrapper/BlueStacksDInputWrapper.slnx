@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="BlueStacksDInputWrapper.vcxproj" Id="216e40ab-e2d6-4248-8935-726c13ec222b" />
+</Solution>

@@ -233,6 +233,11 @@ internal sealed class WrapperSettingsForm : Form
             values[definition.Name] = parsed;
         }
 
+        if (!ValidatePulseSettings(values))
+        {
+            return;
+        }
+
         foreach (WrapperStringSettingDefinition definition in ConfigDefinitions.WrapperStringSettings)
         {
             stringValues[definition.Name] = _editors[definition.Name].Text.Trim();
@@ -242,6 +247,116 @@ internal sealed class WrapperSettingsForm : Form
         ConfigService.ApplyWrapperStringSettings(_document, stringValues);
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    private bool ValidatePulseSettings(IReadOnlyDictionary<string, double> values)
+    {
+        (string Start, string Full, string End)[] pulses =
+        [
+            ("gMOBASkillCorrectXStart", "gMOBASkillCorrectXFull", "gMOBASkillCorrectXEnd"),
+            ("gMOBASkillCorrectYStart", "gMOBASkillCorrectYFull", "gMOBASkillCorrectYEnd"),
+            ("gMOBASkillCorrectXDownStart", "gMOBASkillCorrectXDownFull", "gMOBASkillCorrectXDownEnd"),
+            ("gMOBASkillCorrectYDownStart", "gMOBASkillCorrectYDownFull", "gMOBASkillCorrectYDownEnd"),
+            ("gMOBASkillCorrectXShortAimBoostStart", "gMOBASkillCorrectXShortAimBoostFull", "gMOBASkillCorrectXShortAimBoostEnd"),
+        ];
+
+        foreach ((string startName, string fullName, string endName) in pulses)
+        {
+            double start = values[startName];
+            double full = values[fullName];
+            double end = values[endName];
+            if (start < full && full < end)
+            {
+                continue;
+            }
+
+            MessageBox.Show(
+                this,
+                $"{startName} must be less than {fullName}, and {fullName} must be less than {endName}.",
+                "Invalid Wrapper Setting",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            _editors[fullName].Focus();
+            _editors[fullName].SelectAll();
+            return false;
+        }
+
+        double fadeStart = values["gMOBASkillCorrectXVerticalFadeStart"];
+        double fadeEnd = values["gMOBASkillCorrectXVerticalFadeEnd"];
+        if (fadeStart >= fadeEnd)
+        {
+            MessageBox.Show(
+                this,
+                "gMOBASkillCorrectXVerticalFadeStart must be less than gMOBASkillCorrectXVerticalFadeEnd.",
+                "Invalid Wrapper Setting",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            _editors["gMOBASkillCorrectXVerticalFadeStart"].Focus();
+            _editors["gMOBASkillCorrectXVerticalFadeStart"].SelectAll();
+            return false;
+        }
+
+        double upFadeStart = values["gMOBASkillCorrectXUpVerticalFadeStart"];
+        double upFadeEnd = values["gMOBASkillCorrectXUpVerticalFadeEnd"];
+        if (upFadeStart >= upFadeEnd)
+        {
+            MessageBox.Show(
+                this,
+                "gMOBASkillCorrectXUpVerticalFadeStart must be less than gMOBASkillCorrectXUpVerticalFadeEnd.",
+                "Invalid Wrapper Setting",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            _editors["gMOBASkillCorrectXUpVerticalFadeStart"].Focus();
+            _editors["gMOBASkillCorrectXUpVerticalFadeStart"].SelectAll();
+            return false;
+        }
+
+        double yUpBoostStart = values["gMOBASkillCorrectYUpBoostStart"];
+        double yUpBoostEnd = values["gMOBASkillCorrectYUpBoostEnd"];
+        if (yUpBoostStart >= yUpBoostEnd)
+        {
+            MessageBox.Show(
+                this,
+                "gMOBASkillCorrectYUpBoostStart must be less than gMOBASkillCorrectYUpBoostEnd.",
+                "Invalid Wrapper Setting",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            _editors["gMOBASkillCorrectYUpBoostStart"].Focus();
+            _editors["gMOBASkillCorrectYUpBoostStart"].SelectAll();
+            return false;
+        }
+
+        double yUpBoostLengthStart = values["gMOBASkillCorrectYUpBoostLengthStart"];
+        double yUpBoostLengthEnd = values["gMOBASkillCorrectYUpBoostLengthEnd"];
+        if (yUpBoostLengthStart >= yUpBoostLengthEnd)
+        {
+            MessageBox.Show(
+                this,
+                "gMOBASkillCorrectYUpBoostLengthStart must be less than gMOBASkillCorrectYUpBoostLengthEnd.",
+                "Invalid Wrapper Setting",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            _editors["gMOBASkillCorrectYUpBoostLengthStart"].Focus();
+            _editors["gMOBASkillCorrectYUpBoostLengthStart"].SelectAll();
+            return false;
+        }
+
+        double xShortBoostLengthStart = values["gMOBASkillCorrectXShortAimBoostLengthStart"];
+        double xShortBoostLengthEnd = values["gMOBASkillCorrectXShortAimBoostLengthEnd"];
+        if (xShortBoostLengthStart >= xShortBoostLengthEnd)
+        {
+            MessageBox.Show(
+                this,
+                "gMOBASkillCorrectXShortAimBoostLengthStart must be less than gMOBASkillCorrectXShortAimBoostLengthEnd.",
+                "Invalid Wrapper Setting",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            _editors["gMOBASkillCorrectXShortAimBoostLengthStart"].Focus();
+            _editors["gMOBASkillCorrectXShortAimBoostLengthStart"].SelectAll();
+            return false;
+        }
+
+        return true;
     }
 
     private void OpenTextureCrcUpdate()

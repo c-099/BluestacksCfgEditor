@@ -323,14 +323,59 @@ constexpr double kMOBASkillScreenPercentMax = 100.0;
 // roughly constant instead of shrinking as the aim line grows.
 constexpr double kMOBASkillAimBiasMaxLengthScale = 4.0;
 double gMOBASkillAimBiasReferenceLengthPercent = 25.0;
-double gMOBASkillEdgeThresholdPercent = 25.0;
-double gMOBASkillMaxAimXBiasPercent = 1.5;
+
+
+double gMOBASkillCorrectX = 1.8;
+double gMOBASkillCorrectXDown = 1.8;
+double gMOBASkillCorrectXStart = 1.0;
+double gMOBASkillCorrectXFull = 65.0;
+double gMOBASkillCorrectXEnd = 90.0;
+
+double gMOBASkillCorrectXDownStart = 70.0;
+double gMOBASkillCorrectXDownFull = 90.0;
+double gMOBASkillCorrectXDownEnd = 180.0;
+
+double gMOBASkillCorrectXVerticalFadeStart = 160.0;
+double gMOBASkillCorrectXVerticalFadeEnd = 180.0;
+
+double gMOBASkillCorrectXUpVerticalFadeStart = 0.0;
+double gMOBASkillCorrectXUpVerticalFadeEnd = 90.0;
+
+double gMOBASkillCorrectXShortAimBoost = 4.0;
+double gMOBASkillCorrectXShortAimBoostStart = 45.0;
+double gMOBASkillCorrectXShortAimBoostFull = 90.0;
+double gMOBASkillCorrectXShortAimBoostEnd = 135.0;
+double gMOBASkillCorrectXShortAimBoostLengthStart = 0.0;
+double gMOBASkillCorrectXShortAimBoostLengthEnd = 8.0;
+
+double gMOBASkillCorrectY = 0.5;
+double gMOBASkillCorrectYDown = 0.5;
+double gMOBASkillCorrectYStart = 55.0;
+double gMOBASkillCorrectYFull = 90.0;
+double gMOBASkillCorrectYEnd = 115.0;
+
+double gMOBASkillCorrectYDownStart = 90.0;
+double gMOBASkillCorrectYDownFull = 135.0;
+double gMOBASkillCorrectYDownEnd = 180.0;
+
+double gMOBASkillCorrectYUpBoost = 4.0;
+double gMOBASkillCorrectYUpBoostStart = 0.0;
+double gMOBASkillCorrectYUpBoostEnd = 45.0;
+double gMOBASkillCorrectYUpBoostLengthStart = 0.0;
+double gMOBASkillCorrectYUpBoostLengthEnd = 12.0;
+
+double gMOBASkillCorrectYVerticalFadeStart = 0.0;
+double gMOBASkillCorrectYVerticalFadeEnd = 70.0;
+
+double gMOBASkillEdgeThresholdPercent = 35.0;
+double gMOBASkillMaxAimXBiasPercent = 1.1;
 DWORD gMOBASkillLastDebugPrintTick = 0;
-double gMOBASkillLeftEdgeXPercent = 9.8;
-double gMOBASkillRightEdgeXPercent = 90.2;
+double gMOBASkillLeftEdgeXPercent = 11.2;
+double gMOBASkillRightEdgeXPercent = 88.8;
 bool gMOBASkillDebugOutputEnabled = true;
 bool gImgdMatchDebugOutputEnabled = true;
-int gImgdMinTextureSize = 4;
+int gImgdMinTextureSize = 64;
+int gImgdDetectThrottleMs = 200;
 HMODULE gHdPlayerModuleBase = nullptr;
 bool gDebugConsoleEnabled = false;
 bool gDebugConsoleAttached = false;
@@ -646,6 +691,26 @@ void ReportHookResolutionError(const char* targetName, const char* detail) {
     }
 }
 
+double SmoothStep(double start, double end, double x)
+{
+    // Guard degenerate ramps so a misconfigured Start/Full/End pair cannot
+    // produce a division by zero.
+    if (end <= start) {
+        return x >= end ? 1.0 : 0.0;
+    }
+
+    double t = std::clamp((x - start) / (end - start), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+double SmoothPulse(double start, double peak, double end, double x)
+{
+    double fadeIn = SmoothStep(start, peak, x);
+    double fadeOut = 1.0 - SmoothStep(peak, end, x);
+
+    return fadeIn * fadeOut;
+}
+
 // Hook for HD-Player's ImapMOBASkillComputeAimCoords. The original function
 // computes the virtual skill-stick endpoint from mouse coordinates. After the
 // original math runs, this nudges only the X endpoint when the character is
@@ -680,7 +745,7 @@ void CustomMOBASkillComputeAimCoordsImpl(
         0.0,
         kMOBASkillAimBiasMaxLengthScale);
 
-    // Ghidra: skillRuntime +0xD8 is the current character/control X position
+    // skillRuntime +0xD8 is the current character/control X position
     // in screen percent. The compute function already uses it as the mouse
     // delta center, so this is the safest edge-distance signal available here.
     double characterXPercent = *reinterpret_cast<double*>(
@@ -688,7 +753,121 @@ void CustomMOBASkillComputeAimCoordsImpl(
     double characterYPercent = *reinterpret_cast<double*>(
         reinterpret_cast<uint8_t*>(skillRuntime) + 0xE0);
 
-    if (characterXPercent < 0.0 || characterXPercent > kMOBASkillScreenPercentMax) return;
+    if (characterXPercent < 0.0 || characterXPercent > kMOBASkillScreenPercentMax) return;	
+
+    // forward-positive delta (up/forward = +)    
+    double aimDeltaYForward = -aimDeltaYPercent;
+
+    // 0 = straight forward, 90 = horizontal, 180 = straight down
+    // double aimAzimuthDeg = std::atan2(std::fabs(aimDeltaXPercent), aimDeltaYForward)
+    //   * (180.0 / 3.14159265358979323846);
+
+    // or signed (-180..180), if you want left/right in the value:
+     double aimAzimuthDeg = std::atan2(aimDeltaXPercent, aimDeltaYForward) * (180.0 / 3.14159265358979323846);
+     double azimuth = std::abs(aimAzimuthDeg); 
+          
+     // Screen-space offset ramped over the shot angle: it fades in from
+     // Start, peaks at Full (horizontal aim) and fades back out by End
+
+     double xUp = SmoothPulse(
+         gMOBASkillCorrectXStart,
+         gMOBASkillCorrectXFull,
+         gMOBASkillCorrectXEnd,
+         azimuth);
+     double xDown = SmoothPulse(
+         gMOBASkillCorrectXDownStart,
+         gMOBASkillCorrectXDownFull,
+         gMOBASkillCorrectXDownEnd,
+         azimuth);
+
+     double xstrength = gMOBASkillCorrectX * xUp + gMOBASkillCorrectXDown * xDown;
+
+     double xVerticalFade = 1.0 - SmoothStep(
+         gMOBASkillCorrectXVerticalFadeStart,
+         gMOBASkillCorrectXVerticalFadeEnd,
+         azimuth);
+
+     // Fade the X correction out toward straight up (azimuth 0) too, where
+     // aimDeltaX approaches zero: zero at UpVerticalFadeStart, full by ...End.
+     double xUpVerticalFade = SmoothStep(
+         gMOBASkillCorrectXUpVerticalFadeStart,
+         gMOBASkillCorrectXUpVerticalFadeEnd,
+         azimuth);
+
+     xstrength *= xVerticalFade * xUpVerticalFade;
+
+    if (outAimX && xstrength != 0.0)
+    {
+        xstrength *= aimLengthScale;
+
+        if (aimDeltaXPercent > 0.0)
+            *outAimX += xstrength;
+        else
+            *outAimX -= xstrength;
+    }
+
+     // Boost short, near-horizontal shots the same way: extend the aim along
+     // its horizontal direction while the aim vector is short and close to
+     // horizontal, so the aim line catches up to the cursor.
+     double xShortAimBoostAngle = SmoothPulse(
+         gMOBASkillCorrectXShortAimBoostStart,
+         gMOBASkillCorrectXShortAimBoostFull,
+         gMOBASkillCorrectXShortAimBoostEnd,
+         azimuth);
+     double xShortAimBoostLength = 1.0 - SmoothStep(
+         gMOBASkillCorrectXShortAimBoostLengthStart,
+         gMOBASkillCorrectXShortAimBoostLengthEnd,
+         aimLengthPercent);
+     double xShortAimBoost = gMOBASkillCorrectXShortAimBoost
+         * xShortAimBoostAngle * xShortAimBoostLength;
+
+     if (outAimX && xShortAimBoost != 0.0)
+     {
+         if (aimDeltaXPercent > 0.0)
+             *outAimX += xShortAimBoost;
+         else
+             *outAimX -= xShortAimBoost;
+     }
+
+     double yUp = SmoothStep(
+         gMOBASkillCorrectYStart,
+         gMOBASkillCorrectYEnd,
+         azimuth);
+
+     double yDown = SmoothStep(
+         gMOBASkillCorrectYDownStart,
+         gMOBASkillCorrectYDownEnd,
+         azimuth);	 
+
+     double ystrength = gMOBASkillCorrectY * yUp + gMOBASkillCorrectYDown * yDown;
+     
+
+    if (outAimY && ystrength != 0.0)
+    {
+		ystrength *= aimLengthScale;
+
+        *outAimY += ystrength;
+    }
+
+     // Boost short, near-vertical shots: the aim line lags the cursor until the
+     // aim vector gets long enough, so extend it along its vertical direction
+     // while it is short and close to straight up.
+     double yUpBoostAngle = 1.0 - SmoothStep(
+         gMOBASkillCorrectYUpBoostStart,
+         gMOBASkillCorrectYUpBoostEnd,
+         azimuth);
+     double yUpBoostLength = 1.0 - SmoothStep(
+         gMOBASkillCorrectYUpBoostLengthStart,
+         gMOBASkillCorrectYUpBoostLengthEnd,
+         aimLengthPercent);
+     double yUpBoost = gMOBASkillCorrectYUpBoost * yUpBoostAngle * yUpBoostLength;
+
+     if (outAimY && yUpBoost != 0.0)
+     {
+         // aimDeltaYPercent is negative when aiming up, so subtracting the
+         // boost extends the aim farther up toward the cursor.
+         *outAimY += aimDeltaYPercent < 0.0 ? -yUpBoost : yUpBoost;
+     }
 
     double xBias = 0.0;
     double closeness = 0.0;
@@ -726,12 +905,11 @@ void CustomMOBASkillComputeAimCoordsImpl(
         *outAimX = *outAimX + xBias;
     }
 
-    DWORD now = GetTickCount();
+    DWORD now = GetTickCount64();
     if (gMOBASkillDebugOutputEnabled && now - gMOBASkillLastDebugPrintTick >= 100) {
         gMOBASkillLastDebugPrintTick = now;
-        bool reversedForDownwardAim = xBias != 0.0 && aimDeltaYPercent > 0.0;
-        DebugPrint(
-            "MOBASkill pos=(%.2f, %.2f) origin=(%.2f, %.2f) aimDelta=(%.2f, %.2f) edgeAnchors=(%.2f, %.2f) edgeZones=(%.2f..%.2f, %.2f..%.2f) mouse=(%d,%d) aim=(%.2f, %.2f)->(%.2f, %.2f) closeness=%.2f reversedDown=%d xBias=%.2f aimLen=%.2f lengthScale=%.2f strength=%.2f edgeWidth=%.2f deadzone=%d\n",
+        DebugPrint( 
+            "MOBASkill pos=(%.2f, %.2f) origin=(%.2f, %.2f) aimDelta=(%.2f, %.2f) edgeZones = (% .2f.. % .2f, % .2f.. % .2f) aim = (% .2f, % .2f)->(% .2f, % .2f) xBias = % .2f aimLen = % .2f lengthScale = % .2f azimuthDeg = % .2f  xUp = % .2f xDown = % .2f xVFade = %.2f xUpVFade = %.2f xShortBoost = %.2f xstrength = % .2f  yUp = % .2f yDown = % .2f yUpBoost = %.2f ystrength = % .2f\n\n",
             characterXPercent,
             characterYPercent,
             originXPercent,
@@ -739,25 +917,27 @@ void CustomMOBASkillComputeAimCoordsImpl(
             aimDeltaXPercent,
             aimDeltaYPercent,
             gMOBASkillLeftEdgeXPercent,
-            gMOBASkillRightEdgeXPercent,
-            gMOBASkillLeftEdgeXPercent,
             leftEdgeEnd,
             rightEdgeStart,
             gMOBASkillRightEdgeXPercent,
-            mouseX,
-            mouseY,
             originalAimX,
             originalAimY,
-            *outAimX,
-            outAimY ? *outAimY : 0.0,
-            closeness,
-            static_cast<int>(reversedForDownwardAim),
+            outAimX ? *outAimX : 0.0,
+            outAimY ? *outAimY : 0.0,            
             xBias,
             aimLengthPercent,
             aimLengthScale,
-            gMOBASkillMaxAimXBiasPercent,
-            gMOBASkillEdgeThresholdPercent,
-            static_cast<int>(clampToDeadzone));
+            aimAzimuthDeg,
+            xUp,
+            xDown,
+            xVerticalFade,
+            xUpVerticalFade,
+            xShortAimBoost,
+            xstrength,
+            yUp,
+            yDown,
+            yUpBoost,
+            ystrength);
     }
 }
 
@@ -1087,9 +1267,12 @@ void LogImgdTinyTextureSkip(unsigned int width, unsigned int height, unsigned in
 
 bool ShouldSkipImgdTexture(unsigned int width, unsigned int height) {
     unsigned int minSize = static_cast<unsigned int>(EffectiveImgdMinTextureSize());
-    if (width >= minSize && height >= minSize) {
-        return false;
-    }
+    //if (width >= minSize && height >= minSize) {
+		if ( (width == 4096 && height == 4096) || (width == 430 && height == 766) ) {
+			return false;
+		}
+        //return false;
+    //}
 
     //LogImgdTinyTextureSkip(width, height, minSize);
     return true;
@@ -2939,6 +3122,132 @@ bool ExtractJsonUInt32(const std::string& json, const char* key, uint32_t* value
     return true;
 }
 
+// BlueStacks 5.22.286.1003 / 11.4.2026 (HD-Player.exe, imagebase 0x140000000):
+//   imgdOnFrameEnd                = VA 0x140400D90 (RVA 0x400D90)
+// The detection re-arm interval is an immediate in `cmp rcx, 30D40h`
+// (200000 us = 200 ms) at RVA 0x400E24; the immediate starts at RVA 0x400E27.
+constexpr uintptr_t kImgdOnFrameEndRva = 0x400D90;
+constexpr size_t kImgdOnFrameEndScanBytes = 0x100;
+constexpr size_t kImgdOnFrameEndThrottleCmpOffset = 0x94;
+constexpr uint32_t kImgdDetectThrottleDefaultUs = 200000;
+constexpr int kImgdDetectThrottleMaxMs = 10000;
+uint8_t* gImgdDetectThrottleImmAddress = nullptr;
+
+uint8_t* FindImgdDetectThrottleImmediate() {
+    if (gImgdDetectThrottleImmAddress) {
+        return gImgdDetectThrottleImmAddress;
+    }
+    if (!gHdPlayerModuleBase) {
+        return nullptr;
+    }
+
+    // Locate imgdOnFrameEnd by its prologue, then look for the default
+    // 200000 us compare immediate. The compare is the only one in the function.
+    const std::vector<int> frameEndSig = {
+        0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x05, -1, -1, -1, -1,
+        0x4C, 0x8B, 0x00
+    };
+    uintptr_t frameEnd = FindPattern(gHdPlayerModuleBase, frameEndSig);
+    if (frameEnd) {
+        uint8_t* code = reinterpret_cast<uint8_t*>(frameEnd);
+        for (size_t offset = 0; offset + 7 <= kImgdOnFrameEndScanBytes; ++offset) {
+            if (code[offset] != 0x48 || code[offset + 1] != 0x81 ||
+                code[offset + 2] != 0xF9) {
+                continue;
+            }
+
+            uint32_t immediate = 0;
+            memcpy(&immediate, code + offset + 3, sizeof(immediate));
+            if (immediate == kImgdDetectThrottleDefaultUs) {
+                gImgdDetectThrottleImmAddress = code + offset + 3;
+                return gImgdDetectThrottleImmAddress;
+            }
+        }
+    }
+
+    // Fallback for builds whose prologue differs from the signature.
+    if (!IsRvaInsideModule(gHdPlayerModuleBase, kImgdOnFrameEndRva)) {
+        return nullptr;
+    }
+    uint8_t* cmpHint = reinterpret_cast<uint8_t*>(gHdPlayerModuleBase) +
+        kImgdOnFrameEndRva + kImgdOnFrameEndThrottleCmpOffset;
+    if (cmpHint[0] == 0x48 && cmpHint[1] == 0x81 && cmpHint[2] == 0xF9) {
+        gImgdDetectThrottleImmAddress = cmpHint + 3;
+        return gImgdDetectThrottleImmAddress;
+    }
+
+    return nullptr;
+}
+
+void ApplyImgdDetectThrottleSetting() {
+    if (!gHdPlayerModuleBase) {
+        return;
+    }
+
+    uint8_t* immAddress = FindImgdDetectThrottleImmediate();
+    if (!immAddress) {
+        DebugPrint(
+            "Imgd detect throttle: imgdOnFrameEnd throttle compare was not found; leaving BlueStacks default\n");
+        return;
+    }
+
+    int throttleMs = std::clamp(gImgdDetectThrottleMs, 0, kImgdDetectThrottleMaxMs);
+    uint32_t micros = static_cast<uint32_t>(throttleMs) * 1000u;
+    uint32_t currentMicros = 0;
+    memcpy(&currentMicros, immAddress, sizeof(currentMicros));
+    if (currentMicros == micros) {
+        return;
+    }
+
+    DWORD oldProtect = 0;
+    if (!VirtualProtect(
+            immAddress,
+            sizeof(micros),
+            PAGE_EXECUTE_READWRITE,
+            &oldProtect)) {
+
+        DebugPrint(
+            "Imgd detect throttle: VirtualProtect failed (error %lu)\n",
+            static_cast<unsigned long>(GetLastError()));
+        return;
+    }
+
+    memcpy(immAddress, &micros, sizeof(micros));
+    DWORD restoreProtect = 0;
+    VirtualProtect(immAddress, sizeof(micros), oldProtect, &restoreProtect);
+    FlushInstructionCache(GetCurrentProcess(), immAddress, sizeof(micros));
+
+    DebugPrint(
+        "Imgd detect throttle set to %d ms (was %lu us)\n",
+        throttleMs,
+        static_cast<unsigned long>(currentMicros));
+}
+
+void WarnIfPulseInvalid(const char* name, double start, double full, double end) {
+    if (start < full && full < end) {
+        return;
+    }
+
+    DebugPrint(
+        "Wrapper settings: %s must satisfy start < full < end (got %.2f, %.2f, %.2f); the ramp may be zero or stepped\n",
+        name,
+        start,
+        full,
+        end);
+}
+
+void WarnIfRangeInvalid(const char* name, double start, double end) {
+    if (start < end) {
+        return;
+    }
+
+    DebugPrint(
+        "Wrapper settings: %s must satisfy start < end (got %.2f, %.2f); the fade may be zero or stepped\n",
+        name,
+        start,
+        end);
+}
+
 bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     std::string json;
     if (!ReadWholeFile(wrapperPath, &json)) {
@@ -2949,6 +3258,37 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     double edgeThreshold = gMOBASkillEdgeThresholdPercent;
     double maxAimBias = gMOBASkillMaxAimXBiasPercent;
     double aimBiasReferenceLength = gMOBASkillAimBiasReferenceLengthPercent;
+    double aimXOffset = gMOBASkillCorrectX;
+    double aimXDownOffset = gMOBASkillCorrectXDown;
+    double aimXStart = gMOBASkillCorrectXStart;
+    double aimXFull = gMOBASkillCorrectXFull;
+    double aimXEnd = gMOBASkillCorrectXEnd;
+    double aimXDownStart = gMOBASkillCorrectXDownStart;
+    double aimXDownFull = gMOBASkillCorrectXDownFull;
+    double aimXDownEnd = gMOBASkillCorrectXDownEnd;
+    double aimXVerticalFadeStart = gMOBASkillCorrectXVerticalFadeStart;
+    double aimXVerticalFadeEnd = gMOBASkillCorrectXVerticalFadeEnd;
+    double aimXUpVerticalFadeStart = gMOBASkillCorrectXUpVerticalFadeStart;
+    double aimXUpVerticalFadeEnd = gMOBASkillCorrectXUpVerticalFadeEnd;
+    double aimXShortAimBoost = gMOBASkillCorrectXShortAimBoost;
+    double aimXShortAimBoostStart = gMOBASkillCorrectXShortAimBoostStart;
+    double aimXShortAimBoostFull = gMOBASkillCorrectXShortAimBoostFull;
+    double aimXShortAimBoostEnd = gMOBASkillCorrectXShortAimBoostEnd;
+    double aimXShortAimBoostLengthStart = gMOBASkillCorrectXShortAimBoostLengthStart;
+    double aimXShortAimBoostLengthEnd = gMOBASkillCorrectXShortAimBoostLengthEnd;
+    double aimYOffset = gMOBASkillCorrectY;
+    double aimYDownOffset = gMOBASkillCorrectYDown;
+    double aimYStart = gMOBASkillCorrectYStart;
+    double aimYFull = gMOBASkillCorrectYFull;
+    double aimYEnd = gMOBASkillCorrectYEnd;
+    double aimYDownStart = gMOBASkillCorrectYDownStart;
+    double aimYDownFull = gMOBASkillCorrectYDownFull;
+    double aimYDownEnd = gMOBASkillCorrectYDownEnd;
+    double aimYUpBoost = gMOBASkillCorrectYUpBoost;
+    double aimYUpBoostStart = gMOBASkillCorrectYUpBoostStart;
+    double aimYUpBoostEnd = gMOBASkillCorrectYUpBoostEnd;
+    double aimYUpBoostLengthStart = gMOBASkillCorrectYUpBoostLengthStart;
+    double aimYUpBoostLengthEnd = gMOBASkillCorrectYUpBoostLengthEnd;
     double leftEdge = gMOBASkillLeftEdgeXPercent;
     double rightEdge = gMOBASkillRightEdgeXPercent;
     double debugConsoleEnabled = gDebugConsoleEnabled ? 1.0 : 0.0;
@@ -2959,6 +3299,7 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     double imgdColorSlotFallbackEnabled = gImgdColorSlotFallbackEnabled ? 1.0 : 0.0;
     double imgdColorMatchIgnoreAlpha = gImgdColorMatchIgnoreAlpha ? 1.0 : 0.0;
     double imgdMinTextureSize = static_cast<double>(gImgdMinTextureSize);
+    double imgdDetectThrottleMs = static_cast<double>(gImgdDetectThrottleMs);
     uint32_t imageMarkerProbeColor = gImageMarkerProbeColor;
     std::string customCursorMousePath = gCustomCursorMousePath;
     std::string customCursorMobaPath = gCustomCursorMobaPath;
@@ -2971,6 +3312,37 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     foundAny |= ExtractJsonNumber(json, "gMOBASkillEdgeThresholdPercent", &edgeThreshold);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillMaxAimXBiasPercent", &maxAimBias);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillAimBiasReferenceLengthPercent", &aimBiasReferenceLength);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectX", &aimXOffset);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXDown", &aimXDownOffset);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXStart", &aimXStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXFull", &aimXFull);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXEnd", &aimXEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXDownStart", &aimXDownStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXDownFull", &aimXDownFull);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXDownEnd", &aimXDownEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXVerticalFadeStart", &aimXVerticalFadeStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXVerticalFadeEnd", &aimXVerticalFadeEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXUpVerticalFadeStart", &aimXUpVerticalFadeStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXUpVerticalFadeEnd", &aimXUpVerticalFadeEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXShortAimBoost", &aimXShortAimBoost);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXShortAimBoostStart", &aimXShortAimBoostStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXShortAimBoostFull", &aimXShortAimBoostFull);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXShortAimBoostEnd", &aimXShortAimBoostEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXShortAimBoostLengthStart", &aimXShortAimBoostLengthStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectXShortAimBoostLengthEnd", &aimXShortAimBoostLengthEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectY", &aimYOffset);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYDown", &aimYDownOffset);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYStart", &aimYStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYFull", &aimYFull);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYEnd", &aimYEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYDownStart", &aimYDownStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYDownFull", &aimYDownFull);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYDownEnd", &aimYDownEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYUpBoost", &aimYUpBoost);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYUpBoostStart", &aimYUpBoostStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYUpBoostEnd", &aimYUpBoostEnd);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYUpBoostLengthStart", &aimYUpBoostLengthStart);
+    foundAny |= ExtractJsonNumber(json, "gMOBASkillCorrectYUpBoostLengthEnd", &aimYUpBoostLengthEnd);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillLeftEdgeXPercent", &leftEdge);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillRightEdgeXPercent", &rightEdge);
     foundAny |= ExtractJsonNumber(json, "gCustomCursorEnabled", &customCursorEnabled);
@@ -2980,6 +3352,7 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     foundAny |= ExtractJsonNumber(json, "gImgdColorSlotFallbackEnabled", &imgdColorSlotFallbackEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdColorMatchIgnoreAlpha", &imgdColorMatchIgnoreAlpha);
     foundAny |= ExtractJsonNumber(json, "gImgdMinTextureSize", &imgdMinTextureSize);
+    foundAny |= ExtractJsonNumber(json, "gImgdDetectThrottleMs", &imgdDetectThrottleMs);
     foundAny |= ExtractJsonUInt32(json, "gImageMarkerProbeColor", &imageMarkerProbeColor);
     foundAny |= ExtractJsonString(json, "gCustomCursorMousePath", &customCursorMousePath);
     foundAny |= ExtractJsonString(json, "gCustomCursorMobaPath", &customCursorMobaPath);
@@ -2995,6 +3368,47 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     gMOBASkillEdgeThresholdPercent = ClampDouble(edgeThreshold, 1.0, 50.0);
     gMOBASkillMaxAimXBiasPercent = ClampDouble(maxAimBias, 0.0, 30.0);
     gMOBASkillAimBiasReferenceLengthPercent = ClampDouble(aimBiasReferenceLength, 1.0, 100.0);
+    gMOBASkillCorrectX = ClampDouble(aimXOffset, -20.0, 20.0);
+    gMOBASkillCorrectXDown = ClampDouble(aimXDownOffset, -20.0, 20.0);
+    gMOBASkillCorrectXStart = ClampDouble(aimXStart, 0.0, 90.0);
+    gMOBASkillCorrectXFull = ClampDouble(aimXFull, 0.0, 90.0);
+    gMOBASkillCorrectXEnd = ClampDouble(aimXEnd, 0.0, 180.0);
+    gMOBASkillCorrectXDownStart = ClampDouble(aimXDownStart, 0.0, 180.0);
+    gMOBASkillCorrectXDownFull = ClampDouble(aimXDownFull, 0.0, 180.0);
+    gMOBASkillCorrectXDownEnd = ClampDouble(aimXDownEnd, 0.0, 180.0);
+    gMOBASkillCorrectXVerticalFadeStart = ClampDouble(aimXVerticalFadeStart, 0.0, 180.0);
+    gMOBASkillCorrectXVerticalFadeEnd = ClampDouble(aimXVerticalFadeEnd, 0.0, 180.0);
+    gMOBASkillCorrectXUpVerticalFadeStart = ClampDouble(aimXUpVerticalFadeStart, 0.0, 180.0);
+    gMOBASkillCorrectXUpVerticalFadeEnd = ClampDouble(aimXUpVerticalFadeEnd, 0.0, 180.0);
+    gMOBASkillCorrectXShortAimBoost = ClampDouble(aimXShortAimBoost, -20.0, 20.0);
+    gMOBASkillCorrectXShortAimBoostStart = ClampDouble(aimXShortAimBoostStart, 0.0, 180.0);
+    gMOBASkillCorrectXShortAimBoostFull = ClampDouble(aimXShortAimBoostFull, 0.0, 180.0);
+    gMOBASkillCorrectXShortAimBoostEnd = ClampDouble(aimXShortAimBoostEnd, 0.0, 180.0);
+    gMOBASkillCorrectXShortAimBoostLengthStart = ClampDouble(aimXShortAimBoostLengthStart, 0.0, 100.0);
+    gMOBASkillCorrectXShortAimBoostLengthEnd = ClampDouble(aimXShortAimBoostLengthEnd, 0.0, 100.0);
+    gMOBASkillCorrectY = ClampDouble(aimYOffset, -20.0, 20.0);
+    gMOBASkillCorrectYDown = ClampDouble(aimYDownOffset, -20.0, 20.0);
+    gMOBASkillCorrectYStart = ClampDouble(aimYStart, 0.0, 90.0);
+    gMOBASkillCorrectYFull = ClampDouble(aimYFull, 0.0, 90.0);
+    gMOBASkillCorrectYEnd = ClampDouble(aimYEnd, 0.0, 180.0);
+    gMOBASkillCorrectYDownStart = ClampDouble(aimYDownStart, 0.0, 180.0);
+    gMOBASkillCorrectYDownFull = ClampDouble(aimYDownFull, 0.0, 180.0);
+    gMOBASkillCorrectYDownEnd = ClampDouble(aimYDownEnd, 0.0, 180.0);
+    gMOBASkillCorrectYUpBoost = ClampDouble(aimYUpBoost, -20.0, 20.0);
+    gMOBASkillCorrectYUpBoostStart = ClampDouble(aimYUpBoostStart, 0.0, 180.0);
+    gMOBASkillCorrectYUpBoostEnd = ClampDouble(aimYUpBoostEnd, 0.0, 180.0);
+    gMOBASkillCorrectYUpBoostLengthStart = ClampDouble(aimYUpBoostLengthStart, 0.0, 100.0);
+    gMOBASkillCorrectYUpBoostLengthEnd = ClampDouble(aimYUpBoostLengthEnd, 0.0, 100.0);
+    WarnIfPulseInvalid("gMOBASkillCorrectX", gMOBASkillCorrectXStart, gMOBASkillCorrectXFull, gMOBASkillCorrectXEnd);
+    WarnIfPulseInvalid("gMOBASkillCorrectY", gMOBASkillCorrectYStart, gMOBASkillCorrectYFull, gMOBASkillCorrectYEnd);
+    WarnIfPulseInvalid("gMOBASkillCorrectXDown", gMOBASkillCorrectXDownStart, gMOBASkillCorrectXDownFull, gMOBASkillCorrectXDownEnd);
+    WarnIfPulseInvalid("gMOBASkillCorrectYDown", gMOBASkillCorrectYDownStart, gMOBASkillCorrectYDownFull, gMOBASkillCorrectYDownEnd);
+    WarnIfRangeInvalid("gMOBASkillCorrectYUpBoostAngle", gMOBASkillCorrectYUpBoostStart, gMOBASkillCorrectYUpBoostEnd);
+    WarnIfRangeInvalid("gMOBASkillCorrectYUpBoostLength", gMOBASkillCorrectYUpBoostLengthStart, gMOBASkillCorrectYUpBoostLengthEnd);
+    WarnIfRangeInvalid("gMOBASkillCorrectXVerticalFade", gMOBASkillCorrectXVerticalFadeStart, gMOBASkillCorrectXVerticalFadeEnd);
+    WarnIfRangeInvalid("gMOBASkillCorrectXUpVerticalFade", gMOBASkillCorrectXUpVerticalFadeStart, gMOBASkillCorrectXUpVerticalFadeEnd);
+    WarnIfPulseInvalid("gMOBASkillCorrectXShortAimBoost", gMOBASkillCorrectXShortAimBoostStart, gMOBASkillCorrectXShortAimBoostFull, gMOBASkillCorrectXShortAimBoostEnd);
+    WarnIfRangeInvalid("gMOBASkillCorrectXShortAimBoostLength", gMOBASkillCorrectXShortAimBoostLengthStart, gMOBASkillCorrectXShortAimBoostLengthEnd);
     gMOBASkillLeftEdgeXPercent = ClampDouble(leftEdge, 0.0, 99.0);
     gMOBASkillRightEdgeXPercent = ClampDouble(rightEdge, gMOBASkillLeftEdgeXPercent + 1.0, 100.0);
     gDebugConsoleEnabled = debugConsoleEnabled != 0.0;
@@ -3004,6 +3418,9 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     gImgdColorSlotFallbackEnabled = imgdColorSlotFallbackEnabled != 0.0;
     gImgdColorMatchIgnoreAlpha = imgdColorMatchIgnoreAlpha != 0.0;
     gImgdMinTextureSize = static_cast<int>(ClampDouble(imgdMinTextureSize, 1.0, 64.0));
+    gImgdDetectThrottleMs = static_cast<int>(
+        ClampDouble(imgdDetectThrottleMs, 0.0, static_cast<double>(kImgdDetectThrottleMaxMs)));
+    ApplyImgdDetectThrottleSetting();
     bool previousImageMarkerProbeEnabled = gImageMarkerProbeEnabled;
     uint32_t previousImageMarkerProbeColor = gImageMarkerProbeColor;
     gImageMarkerProbeEnabled = imageMarkerProbeEnabled != 0.0;
@@ -3024,11 +3441,42 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     ReloadCustomCursors();
 
     DebugPrint(
-        "Wrapper settings loaded: debugConsole=%d MOBASkill strength=%.2f edgeWidth=%.2f biasRef=%.2f anchors=(%.2f, %.2f) customCursor=%d mouse=%s moba=%s mobaRight=%s blank=%s\n",
+        "Wrapper settings loaded: debugConsole=%d MOBASkill strength=%.2f edgeWidth=%.2f biasRef=%.2f xCorrect=%.2f xCorrectDown=%.2f xCorrectStart=%.2f xCorrectFull=%.2f xCorrectEnd=%.2f xCorrectDownStart=%.2f xCorrectDownFull=%.2f xCorrectDownEnd=%.2f xVFadeStart=%.2f xVFadeEnd=%.2f xUpVFadeStart=%.2f xUpVFadeEnd=%.2f xShortBoost=%.2f xShortBoostStart=%.2f xShortBoostFull=%.2f xShortBoostEnd=%.2f xShortBoostLenStart=%.2f xShortBoostLenEnd=%.2f yCorrect=%.2f yCorrectDown=%.2f yCorrectStart=%.2f yCorrectFull=%.2f yCorrectEnd=%.2f yCorrectDownStart=%.2f yCorrectDownFull=%.2f yCorrectDownEnd=%.2f yUpBoost=%.2f yUpBoostStart=%.2f yUpBoostEnd=%.2f yUpBoostLenStart=%.2f yUpBoostLenEnd=%.2f anchors=(%.2f, %.2f) customCursor=%d mouse=%s moba=%s mobaRight=%s blank=%s\n",
         static_cast<int>(gDebugConsoleEnabled),
         gMOBASkillMaxAimXBiasPercent,
         gMOBASkillEdgeThresholdPercent,
         gMOBASkillAimBiasReferenceLengthPercent,
+        gMOBASkillCorrectX,
+        gMOBASkillCorrectXDown,
+        gMOBASkillCorrectXStart,
+        gMOBASkillCorrectXFull,
+        gMOBASkillCorrectXEnd,
+        gMOBASkillCorrectXDownStart,
+        gMOBASkillCorrectXDownFull,
+        gMOBASkillCorrectXDownEnd,
+        gMOBASkillCorrectXVerticalFadeStart,
+        gMOBASkillCorrectXVerticalFadeEnd,
+        gMOBASkillCorrectXUpVerticalFadeStart,
+        gMOBASkillCorrectXUpVerticalFadeEnd,
+        gMOBASkillCorrectXShortAimBoost,
+        gMOBASkillCorrectXShortAimBoostStart,
+        gMOBASkillCorrectXShortAimBoostFull,
+        gMOBASkillCorrectXShortAimBoostEnd,
+        gMOBASkillCorrectXShortAimBoostLengthStart,
+        gMOBASkillCorrectXShortAimBoostLengthEnd,
+        gMOBASkillCorrectY,
+        gMOBASkillCorrectYDown,
+        gMOBASkillCorrectYStart,
+        gMOBASkillCorrectYFull,
+        gMOBASkillCorrectYEnd,
+        gMOBASkillCorrectYDownStart,
+        gMOBASkillCorrectYDownFull,
+        gMOBASkillCorrectYDownEnd,
+        gMOBASkillCorrectYUpBoost,
+        gMOBASkillCorrectYUpBoostStart,
+        gMOBASkillCorrectYUpBoostEnd,
+        gMOBASkillCorrectYUpBoostLengthStart,
+        gMOBASkillCorrectYUpBoostLengthEnd,
         gMOBASkillLeftEdgeXPercent,
         gMOBASkillRightEdgeXPercent,
         static_cast<int>(gCustomCursorEnabled),
@@ -3037,13 +3485,14 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
         gCustomCursorMobaRightPath.c_str(),
         gCustomCursorBlankPath.c_str());
     DebugPrint(
-        "Wrapper debug output: imgdMatch=%d aim=%d imgdMinTexture=%d (effective %d) colorSlotFallback=%d ignoreAlpha=%d\n",
+        "Wrapper debug output: imgdMatch=%d aim=%d imgdMinTexture=%d (effective %d) colorSlotFallback=%d ignoreAlpha=%d imgdThrottle=%dms\n",
         static_cast<int>(gImgdMatchDebugOutputEnabled),
         static_cast<int>(gMOBASkillDebugOutputEnabled),
         gImgdMinTextureSize,
         EffectiveImgdMinTextureSize(),
         static_cast<int>(gImgdColorSlotFallbackEnabled),
-        static_cast<int>(gImgdColorMatchIgnoreAlpha));
+        static_cast<int>(gImgdColorMatchIgnoreAlpha),
+        gImgdDetectThrottleMs);
     if (gImageMarkerProbeEnabled) {
         DebugPrint(
             "Image marker probe enabled: color=0x%08X log=%s\n",
@@ -3252,11 +3701,12 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
     AppendStartupLogLine("MainThread entered");
     LoadWrapperSettings(GetBrawlStarsLiveCfgPath());
     DebugPrint("Config: save from cfg editor to reload Brawl Stars cfg from BlueStacks user file\n");
-    DebugPrint("Initial debugConsole %d, MOBASkill compensation strength %.2f, edge threshold %.2f, bias reference length %.2f\n",
+    DebugPrint("Initial debugConsole %d, MOBASkill compensation strength %.2f, edge threshold %.2f, bias reference length %.2f, aim X offset %.2f\n",
         static_cast<int>(gDebugConsoleEnabled),
         gMOBASkillMaxAimXBiasPercent,
         gMOBASkillEdgeThresholdPercent,
-        gMOBASkillAimBiasReferenceLengthPercent);
+        gMOBASkillAimBiasReferenceLengthPercent,
+        gMOBASkillCorrectX);
 
     // Signature for BlueStacks Matcher Prologue
     // BlueStacks 5.22.286.1003 (11.4.2026): Imgd_FindColorMarkerTriangle = VA 0x140406210 (RVA 0x406210).
@@ -3286,6 +3736,7 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
 
     if (targetFunc) {
         gHdPlayerModuleBase = hMod;
+        ApplyImgdDetectThrottleSetting();
         CreateThread(nullptr, 0, KmmLiveReloadThread, hMod, 0, nullptr);
 
         MH_STATUS status = MH_Initialize();
