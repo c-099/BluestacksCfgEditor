@@ -4,6 +4,19 @@ namespace BluestacksCfgEditor;
 
 internal sealed class WrapperSettingsForm : Form
 {
+    private readonly Dictionary<string, CheckBox> _toggles = new(StringComparer.Ordinal)
+    {
+        ["gSuppressEmulatorMouseWheel"] = new()
+        {
+            Text = "Disable mouse wheel gestures in the emulator",
+            AutoSize = true,
+        },
+        ["gDpadFullDeflectionEnabled"] = new()
+        {
+            Text = "Keep D-pad fully deflected while turning",
+            AutoSize = true,
+        },
+    };
     private readonly JsonObject _document;
     private readonly string _packageName;
     private readonly Dictionary<string, TextBox> _editors = new(StringComparer.Ordinal);
@@ -47,8 +60,19 @@ internal sealed class WrapperSettingsForm : Form
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
+        foreach (CheckBox toggle in _toggles.Values)
+        {
+            int row = fields.RowCount++;
+            fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            fields.Controls.Add(toggle, 0, row);
+            fields.SetColumnSpan(toggle, 2);
+        }
+
         foreach (WrapperSettingDefinition definition in ConfigDefinitions.WrapperSettings)
         {
+            if (_toggles.ContainsKey(definition.Name))
+                continue;
+
             AddEditor(fields, definition.Name);
         }
 
@@ -194,6 +218,12 @@ internal sealed class WrapperSettingsForm : Form
         IReadOnlyDictionary<string, double> values = ConfigService.ReadWrapperSettings(_document);
         foreach (WrapperSettingDefinition definition in ConfigDefinitions.WrapperSettings)
         {
+            if (_toggles.TryGetValue(definition.Name, out CheckBox? toggle))
+            {
+                toggle.Checked = values[definition.Name] != 0.0;
+                continue;
+            }
+
             _editors[definition.Name].Text = ConfigDefinitions.FormatDouble(values[definition.Name]);
         }
 
@@ -210,43 +240,16 @@ internal sealed class WrapperSettingsForm : Form
         Dictionary<string, string> stringValues = new(StringComparer.Ordinal);
         foreach (WrapperSettingDefinition definition in ConfigDefinitions.WrapperSettings)
         {
-            string text = _editors[definition.Name].Text.Trim();
-            if (text.Length == 0)
+            if (_toggles.TryGetValue(definition.Name, out CheckBox? toggle))
             {
-                values[definition.Name] = definition.DefaultValue;
+                values[definition.Name] = toggle.Checked ? 1.0 : 0.0;
                 continue;
             }
 
-            if (!ConfigService.TryParseDouble(text, out double parsed))
-            {
-                MessageBox.Show(
-                    this,
-                    $"{definition.Name} must be a number using invariant formatting.",
-                    "Invalid Wrapper Setting",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-                _editors[definition.Name].Focus();
-                _editors[definition.Name].SelectAll();
-                return;
-            }
-
-            values[definition.Name] = parsed;
-        }
-
-        const string southReachScaleName = "gMOBASkillSouthReachScale";
-        double southReachScale = values[southReachScaleName];
-        if (!double.IsFinite(southReachScale) || southReachScale <= 0.0)
-        {
-            MessageBox.Show(this, $"{southReachScaleName} must be a finite positive number.",
-                "Invalid Wrapper Setting", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            _editors[southReachScaleName].Focus();
-            _editors[southReachScaleName].SelectAll();
-            return;
-        }
-
-        if (!ValidateMOBASkillSettings(values))
-        {
-            return;
+            string text = _editors[definition.Name].Text.Trim();
+            values[definition.Name] = ConfigService.TryParseDouble(text, out double parsed) && double.IsFinite(parsed)
+                ? parsed
+                : definition.DefaultValue;
         }
 
         foreach (WrapperStringSettingDefinition definition in ConfigDefinitions.WrapperStringSettings)
@@ -258,33 +261,6 @@ internal sealed class WrapperSettingsForm : Form
         ConfigService.ApplyWrapperStringSettings(_document, stringValues);
         DialogResult = DialogResult.OK;
         Close();
-    }
-
-    private bool ValidateMOBASkillSettings(IReadOnlyDictionary<string, double> values)
-    {
-        (string Name, double Min, double Max)[] ranges =
-        [
-            ("gMOBASkillRechargeDelayMs", 0, 10000),
-            ("gMOBASkillShortAimNorthScale", 1, 3),
-            ("gMOBASkillShortAimSouthScale", 1, 3),
-            ("gMOBASkillShortAimNorthFadeEnd", 0, 100),
-            ("gMOBASkillShortAimSouthFadeEnd", 0, 100),
-        ];
-
-        foreach (var (name, min, max) in ranges)
-        {
-            double value = values[name];
-            if (double.IsFinite(value) && value >= min && value <= max)
-                continue;
-
-            MessageBox.Show(this, $"{name} must be between {min} and {max}.",
-                "Invalid Wrapper Setting", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            _editors[name].Focus();
-            _editors[name].SelectAll();
-            return false;
-        }
-
-        return true;
     }
 
     private void OpenTextureCrcUpdate()

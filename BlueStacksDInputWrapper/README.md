@@ -97,6 +97,21 @@ verified RVA `0x400E24` as a fallback. If the instruction cannot be located, the
 BlueStacks default is left untouched and the wrapper logs it to the debug
 console. Values are clamped to `0`-`10000` ms.
 
+## D-pad Keyboard Priority
+
+On HD-Player 5.22.286.1003, keyboard bindings on the Dpad control favor the
+most recently pressed direction when opposites are held together. Hold Left
+and press Right to move right. Release Right while still holding Left to
+resume moving left. Horizontal and vertical directions resolve independently,
+so diagonal movement works while either axis has opposing keys held.
+
+Keyboard turns follow the outside of the stick range at the configured Dpad
+speed in every scheme. Direct left/right and up/down reversals travel through
+the center at three times the configured Dpad speed. To restore BlueStacks'
+native stick travel for all turns, clear
+**Keep D-pad fully deflected while turning** in Wrapper Settings and click
+**Apply**. The setting (`gDpadFullDeflectionEnabled`) defaults to on.
+
 ## MOBA Skill Aim Compensation
 
 BlueStacks computes MOBA skill aim through `ImapMOBASkillComputeAimCoords`. The
@@ -110,50 +125,84 @@ In the config editor, set the attack `MOBASkill` control's `KeyActivate` to
 separate Space Tap in the same scheme so both buttons share one skill touch. This binding
 pair enables the behavior on HD-Player 5.22.286.1003.
 
-Hold Space to charge at the center of the virtual stick. Right-click during
-the charge to start aiming with the same touch. Aim stays enabled for that
-shot. Releasing right-click fires at any aim length. If Space stays held after
-firing, the next charge
-starts at center after the delay in Wrapper Settings
-(`gMOBASkillRechargeDelayMs`, default `100` ms, range `0`–`10000` ms).
-Set it to `0` for immediate recharge once BlueStacks releases the shot.
-Releasing Space while charging at center fires the shot. Right-click by itself
-aims and fires as usual.
+Hold Space to charge at the center of the virtual stick. Let go of Space to
+fire from center. During a charge, hold right-click to aim the same touch and release
+right-click to fire. If Space stays held after firing with right-click, a new
+centered charge starts after `gMOBASkillRechargeDelayMs` in Wrapper Settings.
+It defaults to `100` ms. Set it to `0` to start as soon as BlueStacks finishes
+releasing the touch. Releasing Space during the delay cancels the recharge.
+Right-click by itself aims and fires as usual.
+
+Press Space while aiming to move the skill touch back to its starting position.
+The wrapper moves it back over four input updates, holds it there for 120 ms
+before releasing it, and restarts the hold if the outgoing position shifts. If you keep Space
+held for 100 ms after the release, its normal action
+resumes. That starts a centered charge on the charge scheme or the configured
+Space Tap or TapRepeat on a tap scheme. Let go of Space during the pause to
+skip the follow-up.
+
+If Shift is bound to a TapRepeat, pressing Shift while aiming cancels the shot
+with the same timing. Keep Shift held through the pause to start that TapRepeat.
+Shift also cancels a centered Space charge by moving the touch slightly off
+center first and then following the same return and release sequence.
 
 ### Aim azimuth
 
-With the MOBA skill stick radius set to `13.5`, tune
-`gMOBASkillSouthReachScale` in Wrapper Settings. It defaults to `18 / 13.5`
-as a starting estimate. The wrapper scales the original aim displacement on
-both axes using a smooth blend from `1.0` at north to the configured scale at
-south. Set it to `1.0` to disable reach scaling. Short boosts and edge bias use the original aim length. The north diagonal
-correction is controlled by `gMOBASkillNorthDiagonalCorrectionDegrees`.
+Wrapper Settings provides four reach multipliers:
 
-The directional corrections use the absolute value of the signed aim azimuth:
+| Direction | X setting and default | Y setting and default |
+|---|---|---|
+| North | `gMOBASkillNorthXReachScale` (1.46) | `gMOBASkillNorthYReachScale` (1.55) |
+| South | `gMOBASkillSouthXReachScale` (1.46) | `gMOBASkillSouthYReachScale` (1.674) |
+
+Each axis blends between its north and south multiplier using smoothstep
+from 0° to 180° of absolute azimuth. Horizontal shots get the midpoint.
+Reach scaling and the shared close-range boost are independent of the north
+rotation start angle. Edge position can amplify the active rotation
+correction.
+The wrapper rotates the aim vector, scales its X and Y components, and
+then applies the close-range boost. The debug log reports the added aim length as
+`reachBoost`.
+
+| Absolute azimuth | Full boost at aim length | Equivalent aim length | Boost ends at |
+|---|---:|---:|---:|
+| 0° | 1.00 | 2.74 | 10.59 |
+| 45° | 1.07 | 2.30 | 7.95 |
+| 90° | 0.69 | 1.71 | 6.88 |
+
+The boost ramps up from zero at the stick center, then fades to zero at the
+listed end. Thresholds blend smoothly between angles. From horizontal to
+straight down, the extra reach fades to zero.
+
+The rotation correction uses the absolute value of the signed aim azimuth:
 
 ```text
 azimuth = atan2(aimDeltaX, -aimDeltaY)   // 0 = forward, 90 = horizontal, 180 = straight down
 ```
 
-### Short-aim extension
+`gMOBASkillNorthDiagonalCorrectionDegrees` sets the base north rotation strength.
+Wrapper Settings exposes the start and end angles:
 
-The short boost multiplies the rotated aim displacement on both axes. It uses
-the original aim length to fade each directional bonus to zero before blending
-the north and south bonuses by azimuth. The normal directional reach scale and
-the short boost multiply together.
+| Setting | Default | Rotation at that point |
+|---|---:|---|
+| `gMOBASkillNorthRampStartAngle` | 0° | Zero |
+| `gMOBASkillNorthRampEndAngle` | 90° | Zero |
 
-- `gMOBASkillShortAimNorthScale` and `gMOBASkillShortAimSouthScale` control maximum
-  short-aim gain. Both default to about `1.3333`. Use `1.0` to disable either side.
-- `gMOBASkillShortAimNorthFadeEnd` and `gMOBASkillShortAimSouthFadeEnd` control
-  where each boost ends, in screen-percent aim length. Both default to `12`.
-
-The old per-axis boost values were additive screen offsets and are retired.
+Start must be at least 0° and less than End. End must be at most 90°.
+Invalid ranges fall back to the defaults.
+The north correction is zero outside the interval
+and follows a smooth curve inside it. A cubic gain on ramp progress adds
+strength later in the interval while preserving zero rotation at both ends.
+Rotation reverses below horizontal,
+where the weight blends 40% toward
+the squared sine curve to strengthen the south diagonal.
+`gMOBASkillSouthCorrectionDegrees` sets the base strength and defaults to
+4°. The sign of the aim X delta mirrors rotation for left and right shots.
 
 ### Edge correction
 
-The edge term shifts only the X component when the character is inside a
-horizontal edge zone. This counters the aim drifting toward the screen interior
-when the character stands against an edge.
+The edge term amplifies rotation when the character is inside a horizontal
+edge zone.
 
 The correction ramps linearly from `0` at the inner end of the zone to full
 strength at the edge anchor:
@@ -163,17 +212,33 @@ left  zone: [gMOBASkillLeftEdgeXPercent,  gMOBASkillLeftEdgeXPercent  + gMOBASki
 right zone: [gMOBASkillRightEdgeXPercent - gMOBASkillEdgeThresholdPercent, gMOBASkillRightEdgeXPercent]
 ```
 
-`gMOBASkillMaxAimXBiasPercent` is the lateral offset at
-`gMOBASkillAimBiasReferenceLengthPercent` (default `25`) of aim-vector length.
-The offset is multiplied by `aimLength / referenceLength` (capped at `4x`) so
-the angular correction stays roughly constant: without the scale, the same
-percent offset rotates long aim vectors much less than short ones. Downward aim
-(`aimDeltaY > 0`) reverses the offset direction to match the flipped aim.
+`gMOBASkillMaxAimXBiasPercent` scales the raw edge bias according to edge
+closeness. Its magnitude strengthens explicit rotation.
+`gMOBASkillEdgeRotationStrength` sets the maximum fractional
+increase and defaults to 0.5 (50%). Set it to 0 to disable the rotation
+boost. The multiplier is `1 + strength × edgeWeight`.
+The aim log reports the raw edge bias, rotation multiplier, base rotation,
+extra rotation, and final azimuth. Both edge rotation terms use
+`edgeWeight = min(abs(unscaledBias), 1) × min(aimLen / referenceLength, 1)`.
+Set the reference length with `gMOBASkillEdgeRotationReferenceLength`.
+It defaults to 12 and is logged alongside the effective length scale.
+
+`gMOBASkillEdgeNearNorthRotationDegrees` adds a signed correction, defaulting
+to 0.5°. It uses the edge weight and a smooth angular taper
+`1 − sin⁶(azimuth)` that reaches zero at horizontal. It rotates left in
+the left edge zone and right in the right edge zone. Set it to 0 to disable
+it. The aim log reports the
+setting and applied angle separately from the edge multiplier.
+
+Each aim log includes a `correctionDeltaXY` line. It reports how far rotation,
+reach scaling, the close-range boost, and edge bias each move X and Y, in
+application order. The total is the final endpoint minus the original endpoint.
+Positive X moves right and positive Y moves down.
 
 The wrapper debug line reports the inputs and the applied offsets:
 
 ```text
-MOBASkill pos=... aimDelta=... edgeZones=(...) aim=(...)->(...) xBias=0.99 aimLen=25.58 lengthScale=1.02 azimuthDeg=4.42
+MOBASkill pos=... aimDelta=... edgeZones=(...) aim=(...)->(...) xBias=0.00 aimLen=25.58 azimuthDeg=4.42 reachScaleXY=(1.46, 1.55)
 ```
 
 ## Build

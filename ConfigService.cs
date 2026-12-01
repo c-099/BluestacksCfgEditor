@@ -260,7 +260,7 @@ internal static class ConfigService
     {
         EnsureWrapperSettingDefaults(wrapperSettings);
         NormalizeWrapperSettings(wrapperSettings);
-        File.WriteAllText(path, SerializeDocument(wrapperSettings), Utf8NoBom);
+        SaveJsonObject(wrapperSettings, path);
     }
 
     internal static WrapperSaveResult SaveWrapperSettingsToLive(JsonObject wrapperSettings, string? packageName)
