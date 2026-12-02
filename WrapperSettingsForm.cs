@@ -6,7 +6,7 @@ namespace BrawlStacksEditor;
 internal sealed class WrapperSettingsForm : Form
 {
     private const string CustomTextureResolutionsKey = "gImgdCustomTextureResolutions";
-    private const string AlternateColorKey = "gImgdNonzeroAlphaAlternateRgb";
+    private const string NajiaCrcPredictionKey = "gImgdNajiaPredictionMs";
 
     private readonly Dictionary<string, CheckBox> _toggles = new(StringComparer.Ordinal)
     {
@@ -77,9 +77,20 @@ internal sealed class WrapperSettingsForm : Form
             fields.SetColumnSpan(toggle, 2);
         }
 
+        AddEditor(fields, NajiaCrcPredictionKey, label: "Najia CRC-only prediction lead (ms)");
+        Label predictionHelp = new()
+        {
+            Text = "0 disables prediction. Maximum lead is 100 ms.",
+            AutoSize = true,
+        };
+        int predictionHelpRow = fields.RowCount++;
+        fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        fields.Controls.Add(predictionHelp, 0, predictionHelpRow);
+        fields.SetColumnSpan(predictionHelp, 2);
+
         foreach (WrapperSettingDefinition definition in ConfigDefinitions.WrapperSettings)
         {
-            if (_toggles.ContainsKey(definition.Name))
+            if (_toggles.ContainsKey(definition.Name) || IsNajiaPredictionSetting(definition.Name))
                 continue;
 
             AddEditor(fields, definition.Name);
@@ -94,7 +105,6 @@ internal sealed class WrapperSettingsForm : Form
                 label: definition.Name switch
                 {
                     CustomTextureResolutionsKey => "Custom image matching resolutions",
-                    AlternateColorKey => "Alternate marker colors (RGB)",
                     _ => null,
                 });
         }
@@ -165,10 +175,6 @@ internal sealed class WrapperSettingsForm : Form
             Dock = DockStyle.Top,
             Margin = new Padding(0, 4, 0, 0),
         };
-        if (name == AlternateColorKey)
-        {
-            editor.PlaceholderText = "#66C0FF, #94C8FF";
-        }
 
         if (browseForCursorFile)
         {
@@ -256,18 +262,18 @@ internal sealed class WrapperSettingsForm : Form
                 continue;
             }
 
-            _editors[definition.Name].Text = ConfigDefinitions.FormatDouble(values[definition.Name]);
+            double value = values[definition.Name];
+            if (IsNajiaPredictionSetting(definition.Name))
+            {
+                value = double.IsFinite(value) ? Math.Truncate(Math.Clamp(value, 0, 200)) : definition.DefaultValue;
+            }
+            _editors[definition.Name].Text = ConfigDefinitions.FormatDouble(value);
         }
 
         IReadOnlyDictionary<string, string> stringValues = ConfigService.ReadWrapperStringSettings(_document);
         foreach (WrapperStringSettingDefinition definition in ConfigDefinitions.WrapperStringSettings)
         {
             _editors[definition.Name].Text = stringValues[definition.Name];
-        }
-        if (ConfigService.TryGetDouble(_document[AlternateColorKey], out double legacyColor) &&
-            legacyColor is >= 0 and <= 0xFFFFFF && legacyColor == Math.Truncate(legacyColor))
-        {
-            _editors[AlternateColorKey].Text = FormattableString.Invariant($"0x{(uint)legacyColor:X6}");
         }
     }
 
@@ -284,6 +290,18 @@ internal sealed class WrapperSettingsForm : Form
             }
 
             string text = _editors[definition.Name].Text.Trim();
+            if (IsNajiaPredictionSetting(definition.Name))
+            {
+                if (!ConfigService.TryParseInteger(text, out int lead) || lead is < 0 or > 200)
+                {
+                    MessageBox.Show(this, "Enter a whole number from 0 to 200 ms.",
+                        "Invalid Najia Prediction Lead", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    _editors[definition.Name].Focus();
+                    return;
+                }
+                values[definition.Name] = lead;
+                continue;
+            }
             values[definition.Name] = ConfigService.TryParseDouble(text, out double parsed) && double.IsFinite(parsed)
                 ? parsed
                 : definition.DefaultValue;
@@ -316,33 +334,14 @@ internal sealed class WrapperSettingsForm : Form
         }
         stringValues[CustomTextureResolutionsKey] = string.Join(", ", normalized.Distinct());
 
-        string alternateColors = stringValues[AlternateColorKey];
-        List<string> normalizedColors = [];
-        foreach (string color in alternateColors.Length == 0
-            ? Array.Empty<string>() : alternateColors.Split(',', StringSplitOptions.TrimEntries))
-        {
-            string hex = color.StartsWith('#') ? color[1..] :
-                color.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? color[2..] : string.Empty;
-            uint rgb = 0;
-            bool valid = hex.Length != 0
-                ? hex.Length <= 6 && uint.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out rgb)
-                : uint.TryParse(color, NumberStyles.None, CultureInfo.InvariantCulture, out rgb) && rgb <= 0xFFFFFF;
-            if (!valid)
-            {
-                MessageBox.Show(this, "Enter comma-separated six-digit RGB colors like #66C0FF, or leave the field blank.",
-                    "Invalid Marker Color", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                _editors[AlternateColorKey].Focus();
-                return;
-            }
-            normalizedColors.Add(FormattableString.Invariant($"0x{rgb:X6}"));
-        }
-        stringValues[AlternateColorKey] = string.Join(", ", normalizedColors.Distinct());
-
         ConfigService.ApplyWrapperSettings(_document, values);
         ConfigService.ApplyWrapperStringSettings(_document, stringValues);
         DialogResult = DialogResult.OK;
         Close();
     }
+
+    private static bool IsNajiaPredictionSetting(string name) =>
+        name == NajiaCrcPredictionKey;
 
     private void OpenTextureCrcUpdate()
     {

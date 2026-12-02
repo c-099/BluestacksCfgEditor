@@ -8,6 +8,21 @@ The wrapper is installed into the BlueStacks application folder as
 `dinput8.dll`, then hooks selected `HD-Player.exe` functions to apply the Brawl
 Stars input fixes controlled by the editor.
 
+## Source layout
+
+`main.cpp` contains the DLL entry point. Visual Studio compiles each
+`.cpp` under `Source/` separately and links them into `dinput8.dll`.
+Private headers declare the functions, callback types, and state shared
+between subsystems. The implementation and storage live in the `.cpp` files.
+
+| Area | Files |
+| --- | --- |
+| DLL forwarding and hook registration | `DirectInputProxy.cpp`, `HookStartup.cpp` |
+| Input and aim | `InputHooks.cpp`, `InputHooks.h` |
+| Image matching, diagnostics, and prediction | `ImgdColorMatcher.cpp`, `ImgdTextures.cpp`, `ImgdDiagnostics.cpp`, `ImgdHooks.h` |
+| Wrapper settings and scheme reload | `WrapperSettings.cpp`, `ConfigFiles.cpp`, `KmmLiveReload.cpp`, `Configuration.h` |
+| Cursors, runtime, and host utilities | `WrapperRuntime.cpp`, `WrapperRuntime.h`, `WrapperPlatform.h` |
+
 ## Relationship to BrawlStacks Editor
 
 - The editor writes wrapper settings to
@@ -28,7 +43,7 @@ Stars input fixes controlled by the editor.
 
 **Enable Najia detection without texture dumps** is on by default in the
 editor's **Wrapper Settings**. On the verified HD-Player build
-(5.22.286.1003), it enables full CRCs for matching textures while
+(5.22.291.1008), it enables full CRCs for matching textures while
 `bst.image_dump_pkg` can stay blank. Turning the setting
 off restores BlueStacks' original CRC behavior for new uploads. Restart the
 BlueStacks instance if the textures were already loaded before the change.
@@ -57,41 +72,25 @@ a `dinput8.dll` wrapper, goes to Discord user `emilian2470`.
 
 ## IMGD Match Debug Output
 
-`gImgdNajiaPredictionMs` controls the lead applied to the tracked Najia smoke
-origin at each detection update. It defaults to 25 ms and accepts 0–100 ms.
+`gImgdNajiaPredictionMs` controls the CRC-only lead applied to the tracked Najia smoke
+origin at each detection update. It defaults to 200 ms and accepts 0–200 ms.
 Set it to 0 to use the raw screen position. The wrapper interpolates between
 successive detected screen positions, estimates velocity, and limits the
 correction to two screen percentage points per update.
 
-With the `gImgdMatchDebugOutputEnabled` wrapper setting enabled (default on),
-every successful image match prints to the wrapper debug console.
+With `gImgdMatchDebugOutputEnabled` enabled, the wrapper prints color
+diagnostics to the debug console, labeled with the matched image ID.
 
-For `DetectColor` images the cfg `MatchColor` is the color the matcher searches
-for, so it is reported directly:
-
-```text
-IMGD match imageId=Feet crc=0x9F5EF109 color=0x48E03400 detectColor=1
-```
-
-For texture-CRC images the visible color is produced while the game draws the
-sprite (a mostly-white texture tinted by vertex colors), so the wrapper reports
-the vertex colors around the triangle that the image's `TextureCoord` selected
-in the same draw call:
+For `DetectColor` images, it reports the configured `MatchColor`. For
+texture-CRC matches, it reports the matched triangle's vertex colors and
+the most frequent colors in the draw call's available color streams.
 
 ```text
-IMGD match imageId=Najia crc=0x5F05BE37 detectColor=0
-IMGD tri uv=((0.3987,0.9401),(0.4125,0.9446),(0.4042,0.9470)) centroid=(0.4051,0.9439)
-IMGD slot3 tri vids=(1204,1205,1206) colors=(0x87CEEB7F,0x87CEEB7F,0x87CEEB7F)
-IMGD slot3 maxVerts=3912 scanned=3912 distinct=6 top: 0xFFFFFFFF x2048, 0x87CEEB7F x1024, ...
-IMGD alt state@... top: ...
+IMGD imageId=Feet matchColor=0x48E03400
+IMGD imageId=Najia slot3 triangle colors=(0x87CEEB7F,0x87CEEB7F,0x87CEEB7F)
+IMGD imageId=Najia slot3 colors scanned=3912 distinct=6 top: 0xFFFFFFFF x2048 0x87CEEB7F x1024
 ```
 
-`IMGD tri` shows which atlas sprite the tracked quad is, `IMGD slot3` shows the
-tint colors that BlueStacks' color detection would search for (the histogram
-lists the most frequent vertex colors of the draw call), and `IMGD alt` lists
-other color streams near the detect context in case the game packs the tint in
-a different attribute slot. No GL calls are made in this path; everything is
-read from the engine's own cached attribute states.
 
 Two related wrapper settings:
 
@@ -103,16 +102,6 @@ Two related wrapper settings:
 - `gImgdColorMatchIgnoreAlpha` (default on) — the matcher compares only RGB and
   ignores the alpha byte of both the cfg `MatchColor` and the vertex color, so
   pulsing/animated tints keep matching.
-- `gImgdNonzeroAlphaRgb` accepts an RGB value such as `"0x80B3FF"`.
-  For that RGB, color matching accepts vertex alpha values from 1 to 255
-  when Ignore Alpha is off, or 0 to 255 when it is on.
-  A blank value disables the override.
-- `gImgdNonzeroAlphaRgbTolerance` sets the maximum absolute difference per
-  RGB channel for the configured override color. It defaults to 0.
-- **Alternate marker colors (RGB)** (`gImgdNonzeroAlphaAlternateRgb`) accepts
-  comma-separated exact RGB values for the same marker, such as
-  `0x66C0FF, 0x94C8FF`. Each follows the primary marker's alpha rule. Clear the
-  field to remove all alternates.
 
 ## Image Detection Throttle
 
@@ -126,13 +115,13 @@ whenever the wrapper settings reload:
 - higher values reduce detection frequency.
 
 The wrapper locates the compare through the `imgdOnFrameEnd` prologue, with the
-verified RVA `0x400E24` as a fallback. If the instruction cannot be located, the
+verified RVA `0x40F984` as a fallback. If the instruction cannot be located, the
 BlueStacks default is left untouched and the wrapper logs it to the debug
 console. Values are clamped to `0`-`10000` ms.
 
 ## D-pad Keyboard Priority
 
-On HD-Player 5.22.286.1003, keyboard bindings on the Dpad control favor the
+On HD-Player 5.22.291.1008, keyboard bindings on the Dpad control favor the
 most recently pressed direction when opposites are held together. Hold Left
 and press Right to move right. Release Right while still holding Left to
 resume moving left. Horizontal and vertical directions resolve independently,
@@ -156,7 +145,7 @@ edge bias.
 In the config editor, set the attack `MOBASkill` control's `KeyActivate` to
 `MouseRButton` and `KeyActivate_alt1` to `Space`. Clear the `Key` field on the
 separate Space Tap in the same scheme so both buttons share one skill touch. This binding
-pair enables the behavior on HD-Player 5.22.286.1003.
+pair enables the behavior on HD-Player 5.22.291.1008.
 
 Hold Space to charge at the center of the virtual stick. Let go of Space to
 fire from center. During a charge, hold right-click to aim the same touch and release

@@ -164,6 +164,21 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
+    <ClCompile Include="Source\DirectInputProxy.cpp" />
+    <ClCompile Include="Source\ImgdColorMatcher.cpp" />
+    <ClCompile Include="Source\InputHooks.cpp" />
+    <ClCompile Include="Source\WrapperRuntime.cpp" />
+    <ClCompile Include="Source\ImgdTextures.cpp" />
+    <ClCompile Include="Source\ImgdDiagnostics.cpp" />
+    <ClCompile Include="Source\ConfigFiles.cpp" />
+    <ClCompile Include="Source\WrapperSettings.cpp" />
+    <ClCompile Include="Source\KmmLiveReload.cpp" />
+    <ClCompile Include="Source\HookStartup.cpp" />
+    <ClInclude Include="Source\WrapperPlatform.h" />
+    <ClInclude Include="Source\Configuration.h" />
+    <ClInclude Include="Source\ImgdHooks.h" />
+    <ClInclude Include="Source\InputHooks.h" />
+    <ClInclude Include="Source\WrapperRuntime.h" />
     <ClCompile Include="main.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

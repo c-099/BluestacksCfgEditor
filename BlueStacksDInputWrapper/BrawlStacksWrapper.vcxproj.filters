@@ -5,6 +5,9 @@
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
     </Filter>
+    <Filter Include="Source Files\Wrapper">
+      <UniqueIdentifier>{1E384410-DADE-5696-A322-5F5FE54E0018}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Header Files">
       <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
       <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
@@ -15,6 +18,21 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Source\DirectInputProxy.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\ImgdColorMatcher.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\InputHooks.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\WrapperRuntime.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\ImgdTextures.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\ImgdDiagnostics.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\ConfigFiles.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\WrapperSettings.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\KmmLiveReload.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClCompile Include="Source\HookStartup.cpp"><Filter>Source Files\Wrapper</Filter></ClCompile>
+    <ClInclude Include="Source\WrapperPlatform.h"><Filter>Source Files\Wrapper</Filter></ClInclude>
+    <ClInclude Include="Source\Configuration.h"><Filter>Source Files\Wrapper</Filter></ClInclude>
+    <ClInclude Include="Source\ImgdHooks.h"><Filter>Source Files\Wrapper</Filter></ClInclude>
+    <ClInclude Include="Source\InputHooks.h"><Filter>Source Files\Wrapper</Filter></ClInclude>
+    <ClInclude Include="Source\WrapperRuntime.h"><Filter>Source Files\Wrapper</Filter></ClInclude>
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
