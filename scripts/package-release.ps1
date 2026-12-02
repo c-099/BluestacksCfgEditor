@@ -7,8 +7,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$EditorProject = Join-Path $RepoRoot "BluestacksCfgEditor.csproj"
-$WrapperProject = Join-Path $RepoRoot "BlueStacksDInputWrapper\BlueStacksDInputWrapper.vcxproj"
+$EditorProject = Join-Path $RepoRoot "BrawlStacksEditor.csproj"
+$WrapperProject = Join-Path $RepoRoot "BlueStacksDInputWrapper\BrawlStacksWrapper.vcxproj"
 $ArtifactsRoot = Join-Path $RepoRoot "artifacts\release"
 $StageRoot = Join-Path $ArtifactsRoot "stage"
 
@@ -137,7 +137,7 @@ function Copy-CustomCursorAssets {
 }
 
 $ResolvedVersion = Get-ProjectVersion
-$PackageName = "BluestacksCfgEditor-v$ResolvedVersion-$Runtime"
+$PackageName = "BrawlStacks-v$ResolvedVersion-$Runtime"
 $StageDir = Join-Path $StageRoot $PackageName
 $PublishDir = Join-Path $StageDir "app"
 $BuildOutputDir = Join-Path $StageRoot "build\$PackageName\bin\"

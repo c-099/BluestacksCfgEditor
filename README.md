@@ -1,23 +1,30 @@
-# BlueStacks CFG Editor
+# BrawlStacks
 
-A Windows desktop editor for BlueStacks 5 `.cfg` game-control mapping files.
+BrawlStacks adds runtime controls and image-detection fixes for Brawl Stars on BlueStacks 5 and provides a Windows editor for BlueStacks game-control configurations.
 
-> WARNING!! 
+## BrawlStacks Wrapper
+
+- **Live configuration reload.** Apply a saved Brawl Stars control config and its selected scheme while BlueStacks is running.
+- **D-pad movement.** Give the most recently pressed direction priority when opposite keys are held. Keep the virtual stick fully deflected through turns with an optional setting.
+- **MOBA skill aim compensation.** Tune directional reach, diagonal rotation, close-range aim, and screen-edge correction.
+- **Charge and cancel controls.** Use Space for a centered charge and right-click to aim the same touch. Configure recharge timing and use Space or Shift to cancel with the appropriate bindings.
+- **Image detection.** Fix color-marker matching, enable alternate vertex-color streams or RGB-only matching, and tune the detection interval. Inspect texture CRCs, atlas coordinates, and vertex colors through diagnostics.
+- **Cursor and mouse settings.** Set custom cursors by role and optionally disable mouse-wheel gestures in the emulator.
+
+See the [BrawlStacks Wrapper README](BlueStacksDInputWrapper/README.md) for bindings, runtime compatibility, and tuning details.
+
+## BrawlStacks Editor
+
+- Open BlueStacks `.cfg` and `.json` files and discover installed package configurations.
+- Clone, rename, delete, and select control schemes.
+- Edit D-pad, MOBA Skill, Tap, Tap Repeat, and Script controls with dedicated fields, an interactive 16:9 position preview, and an Advanced JSON tab.
+- Save to a separate file or to the live BlueStacks config with a rolling `.bak` backup.
+- Edit wrapper settings in `dinput8-config.json` and use TextureCRC Update to test Brawl Stars texture matches from captured dumps.
+- Install or remove the bundled wrapper with the included batch scripts.
+
 > Editing a live BlueStacks configuration can break a control scheme. Keep a known-good copy of important configurations.
 
-<img src="./img/screenshot.png" alt="drawing" width="500"/>
-
-## Features
-
-- Opens BlueStacks `.cfg` files and JSON files
-- Discovers installed package configurations from the BlueStacks data directory
-- Edits common control properties and fields for D-pad, MOBA skill, tap-repeat, and script controls
-- Provides an interactive 16:9 position preview
-- Supports direct JSON editing for individual controls
-- Edits wrapper settings in a separate `dinput8-config.json` file under the BlueStacks user data folder
-- Saves to a separate file or directly to the live BlueStacks configuration
-- Keeps one rolling `.bak` backup before overwriting an existing live configuration
-- Bundles the BlueStacks `dinput8.dll` wrapper with install and uninstall batch scripts
+<img src="./img/screenshot.png" alt="BrawlStacks Editor screenshot" width="500"/>
 
 ## Requirements
 
@@ -30,7 +37,7 @@ A Windows desktop editor for BlueStacks 5 `.cfg` game-control mapping files.
 Extract the release anywhere and keep the application files together:
 
 ```text
-<release folder>\app\BluestacksCfgEditor.exe
+<release folder>\app\BrawlStacksEditor.exe
 <release folder>\app\dinput8.dll
 <release folder>\app\install-wrapper.bat
 <release folder>\app\uninstall-wrapper.bat
@@ -66,7 +73,7 @@ com.supercell.brawlstars.cfg
 
 You can import it directly in BlueStacks controls editor, 
 
-or **Open Config** then **Save To Live** with `BluestacksCfgEditor`, 
+or **Open Config** then **Save To Live** with BrawlStacks Editor,
 
 or manually copy it to:
 
@@ -92,7 +99,7 @@ Live configuration files are read from and written to:
 <BlueStacks data directory>\Engine\UserData\InputMapper\UserFiles\<package>.cfg
 ```
 
-Wrapper settings are saved separately beside the installed wrapper DLL:
+Wrapper settings are saved in the BlueStacks user data directory.
 
 ```text
 <BlueStacks data directory>\Engine\UserData\dinput8-config.json
@@ -115,13 +122,13 @@ dinput8-config.json.bak
 Clone the repository, then run:
 
 ```powershell
-dotnet run --project BluestacksCfgEditor.csproj
+dotnet run --project BrawlStacksEditor.csproj
 ```
 
 To create a release build:
 
 ```powershell
-dotnet publish BluestacksCfgEditor.slnx --configuration Release
+dotnet publish BrawlStacks.slnx --configuration Release
 ```
 
 The release output is written to `bin/Release/net10.0-windows/win-x64/publish/` and produces a self-contained single-file executable.
@@ -135,10 +142,10 @@ To build the native wrapper, publish the editor, and create a GitHub release zip
 The release zip is written to:
 
 ```text
-artifacts\release\BluestacksCfgEditor-v<version>-win-x64.zip
+artifacts\release\BrawlStacks-v<version>-win-x64.zip
 ```
 
-## Wrapper
+## Wrapper source
 
 The native BlueStacks wrapper source is included in:
 

@@ -1,11 +1,20 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 
-namespace BluestacksCfgEditor;
+namespace BrawlStacksEditor;
 
 internal sealed class WrapperSettingsForm : Form
 {
+    private const string CustomTextureResolutionsKey = "gImgdCustomTextureResolutions";
+    private const string AlternateColorKey = "gImgdNonzeroAlphaAlternateRgb";
+
     private readonly Dictionary<string, CheckBox> _toggles = new(StringComparer.Ordinal)
     {
+        ["gImgdNajiaFullTextureCrcEnabled"] = new()
+        {
+            Text = "Enable Najia detection without texture dumps",
+            AutoSize = true,
+        },
         ["gSuppressEmulatorMouseWheel"] = new()
         {
             Text = "Disable mouse wheel gestures in the emulator",
@@ -81,7 +90,13 @@ internal sealed class WrapperSettingsForm : Form
             AddEditor(
                 fields,
                 definition.Name,
-                browseForCursorFile: definition.Name.Contains("Cursor", StringComparison.Ordinal));
+                browseForCursorFile: definition.Name.Contains("Cursor", StringComparison.Ordinal),
+                label: definition.Name switch
+                {
+                    CustomTextureResolutionsKey => "Custom image matching resolutions",
+                    AlternateColorKey => "Alternate marker colors (RGB)",
+                    _ => null,
+                });
         }
 
         Panel scrollPanel = new()
@@ -130,14 +145,14 @@ internal sealed class WrapperSettingsForm : Form
         CancelButton = cancelButton;
     }
 
-    private void AddEditor(TableLayoutPanel fields, string name, bool browseForCursorFile = false)
+    private void AddEditor(TableLayoutPanel fields, string name, bool browseForCursorFile = false, string? label = null)
     {
         int row = fields.RowCount++;
         fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         fields.Controls.Add(
             new Label
             {
-                Text = name,
+                Text = label ?? name,
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
                 Margin = new Padding(0, 8, 12, 0),
@@ -150,6 +165,10 @@ internal sealed class WrapperSettingsForm : Form
             Dock = DockStyle.Top,
             Margin = new Padding(0, 4, 0, 0),
         };
+        if (name == AlternateColorKey)
+        {
+            editor.PlaceholderText = "#66C0FF, #94C8FF";
+        }
 
         if (browseForCursorFile)
         {
@@ -183,6 +202,19 @@ internal sealed class WrapperSettingsForm : Form
         }
 
         _editors[name] = editor;
+        if (name == CustomTextureResolutionsKey)
+        {
+            int helpRow = fields.RowCount++;
+            fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Label help = new()
+            {
+                Text = "Enter width x height pairs separated by commas, or leave blank.\n" +
+                       "Atlas size follows instance RAM (4096 at 8 GB or more, 2048 below).",
+                AutoSize = true,
+            };
+            fields.Controls.Add(help, 0, helpRow);
+            fields.SetColumnSpan(help, 2);
+        }
     }
 
     private void BrowseForCursorFile(TextBox editor)
@@ -232,6 +264,11 @@ internal sealed class WrapperSettingsForm : Form
         {
             _editors[definition.Name].Text = stringValues[definition.Name];
         }
+        if (ConfigService.TryGetDouble(_document[AlternateColorKey], out double legacyColor) &&
+            legacyColor is >= 0 and <= 0xFFFFFF && legacyColor == Math.Truncate(legacyColor))
+        {
+            _editors[AlternateColorKey].Text = FormattableString.Invariant($"0x{(uint)legacyColor:X6}");
+        }
     }
 
     private void ApplyValues()
@@ -256,6 +293,50 @@ internal sealed class WrapperSettingsForm : Form
         {
             stringValues[definition.Name] = _editors[definition.Name].Text.Trim();
         }
+
+        string resolutions = stringValues[CustomTextureResolutionsKey];
+        List<string> normalized = [];
+        foreach (string resolution in resolutions.Length == 0 ? Array.Empty<string>() : resolutions.Split(','))
+        {
+            string[] dimensions = resolution.Split(['x', 'X', '×'], StringSplitOptions.TrimEntries);
+            if (dimensions.Length != 2 ||
+                !int.TryParse(dimensions[0], NumberStyles.None, CultureInfo.InvariantCulture, out int width) ||
+                !int.TryParse(dimensions[1], NumberStyles.None, CultureInfo.InvariantCulture, out int height) ||
+                width <= 0 || height <= 0 || (width == height && width is 2048 or 4096))
+            {
+                MessageBox.Show(this,
+                    "Enter positive width x height pairs, such as 430x766, separated by commas. " +
+                    "BlueStacks RAM selects the 2048x2048 or 4096x4096 atlas automatically.",
+                    "Invalid image matching resolution", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _editors[CustomTextureResolutionsKey].Focus();
+                return;
+            }
+
+            normalized.Add(FormattableString.Invariant($"{width}x{height}"));
+        }
+        stringValues[CustomTextureResolutionsKey] = string.Join(", ", normalized.Distinct());
+
+        string alternateColors = stringValues[AlternateColorKey];
+        List<string> normalizedColors = [];
+        foreach (string color in alternateColors.Length == 0
+            ? Array.Empty<string>() : alternateColors.Split(',', StringSplitOptions.TrimEntries))
+        {
+            string hex = color.StartsWith('#') ? color[1..] :
+                color.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? color[2..] : string.Empty;
+            uint rgb = 0;
+            bool valid = hex.Length != 0
+                ? hex.Length <= 6 && uint.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out rgb)
+                : uint.TryParse(color, NumberStyles.None, CultureInfo.InvariantCulture, out rgb) && rgb <= 0xFFFFFF;
+            if (!valid)
+            {
+                MessageBox.Show(this, "Enter comma-separated six-digit RGB colors like #66C0FF, or leave the field blank.",
+                    "Invalid Marker Color", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _editors[AlternateColorKey].Focus();
+                return;
+            }
+            normalizedColors.Add(FormattableString.Invariant($"0x{rgb:X6}"));
+        }
+        stringValues[AlternateColorKey] = string.Join(", ", normalizedColors.Distinct());
 
         ConfigService.ApplyWrapperSettings(_document, values);
         ConfigService.ApplyWrapperStringSettings(_document, stringValues);

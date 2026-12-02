@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace BluestacksCfgEditor;
+namespace BrawlStacksEditor;
 
 internal static class ErrorLogger
 {

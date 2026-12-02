@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace BluestacksCfgEditor;
+namespace BrawlStacksEditor;
 
 internal sealed class MainForm : Form
 {
@@ -25,6 +25,7 @@ internal sealed class MainForm : Form
     private readonly Label _typeInfoLabel = new();
     private readonly TextBox _advancedJsonTextBox = new();
     private readonly Button _applyAdvancedJsonButton = new();
+    private readonly Button _editSchemeJsonButton = new();
     private readonly Button _openLiveButton = new();
     private readonly Button _saveToLiveButton = new();
     private readonly ContextMenuStrip _schemeContextMenu = new();
@@ -66,7 +67,7 @@ internal sealed class MainForm : Form
     {
         SuspendLayout();
 
-        Text = "BlueStacks CFG Editor";
+        Text = "BrawlStacks Editor";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(1000, 780);
         ClientSize = new Size(1200, 900);
@@ -174,7 +175,19 @@ internal sealed class MainForm : Form
         sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
         bodySplit.Panel1.Controls.Add(sidebar);
 
-        sidebar.Controls.Add(new Label { Text = "Control Schemes", AutoSize = true, Dock = DockStyle.Fill }, 0, 0);
+        FlowLayoutPanel schemeHeader = new()
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            WrapContents = false,
+        };
+        schemeHeader.Controls.Add(new Label { Text = "Control Schemes", AutoSize = true, Anchor = AnchorStyles.Left });
+        _editSchemeJsonButton.Text = "Edit Scheme JSON…";
+        _editSchemeJsonButton.AutoSize = true;
+        _editSchemeJsonButton.Enabled = false;
+        _editSchemeJsonButton.Click += (_, _) => RunUiAction(EditSelectedSchemeJson, "Edit Scheme JSON Failed");
+        schemeHeader.Controls.Add(_editSchemeJsonButton);
+        sidebar.Controls.Add(schemeHeader, 0, 0);
 
         _schemeListBox.Dock = DockStyle.Fill;
         _schemeListBox.IntegralHeight = false;
@@ -413,6 +426,7 @@ internal sealed class MainForm : Form
 
     private void ConfigureSchemeContextMenu()
     {
+        _schemeContextMenu.Items.Add("Edit Scheme JSON…", null, (_, _) => RunUiAction(EditSelectedSchemeJson, "Edit Scheme JSON Failed"));
         _schemeContextMenu.Items.Add("Clone", null, (_, _) => RunUiAction(CloneSelectedScheme, "Clone Scheme Failed"));
         _schemeContextMenu.Items.Add("Delete", null, (_, _) => RunUiAction(DeleteSelectedScheme, "Delete Scheme Failed"));
         _schemeContextMenu.Items.Add("Select", null, (_, _) => RunUiAction(SelectCurrentSchemeForConfig, "Select Scheme Failed"));
@@ -842,6 +856,7 @@ internal sealed class MainForm : Form
         }
 
         JsonObject? selectedScheme = GetSelectedScheme();
+        _editSchemeJsonButton.Enabled = selectedScheme is not null;
         if (selectedScheme is null)
         {
             _schemeSummaryLabel.Text = "No schemes";
@@ -1261,6 +1276,42 @@ internal sealed class MainForm : Form
         RefreshControlList();
         LoadSelectedControlIntoUi();
         SetStatus("Applied advanced JSON to selected control");
+    }
+
+    private void EditSelectedSchemeJson()
+    {
+        if (GetControlSchemes() is not JsonArray schemes || GetSelectedScheme() is not JsonObject scheme ||
+            !CommitPendingEditorsForSave())
+        {
+            return;
+        }
+
+        int schemeIndex = _selectedSchemeIndex;
+        int controlIndex = _selectedControlIndex;
+        using SchemeJsonForm dialog = new(scheme);
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.EditedScheme is not JsonObject replacement)
+        {
+            return;
+        }
+
+        schemes[schemeIndex] = replacement;
+        try
+        {
+            RefreshSchemeList();
+            RefreshControlList();
+            LoadSelectedControlIntoUi();
+        }
+        catch
+        {
+            schemes[schemeIndex] = scheme;
+            _selectedSchemeIndex = schemeIndex;
+            _selectedControlIndex = controlIndex;
+            RefreshSchemeList();
+            RefreshControlList();
+            LoadSelectedControlIntoUi();
+            throw;
+        }
+        SetStatus("Applied scheme JSON. Save the config to keep your changes.");
     }
 
     private void CloneSelectedScheme()
@@ -1769,6 +1820,7 @@ internal sealed class MainForm : Form
         _wrapperConfigPath = null;
         _selectedSchemeIndex = 0;
         _selectedControlIndex = 0;
+        _editSchemeJsonButton.Enabled = false;
         _schemeListBox.Items.Clear();
         _controlListBox.Items.Clear();
         _schemeSummaryLabel.Text = "No schemes";
@@ -1939,7 +1991,7 @@ internal sealed class MainForm : Form
             if (IsShuttingDown) return;
             MessageBox.Show(
                 this,
-                $"Windows denied access to a protected BlueStacks path.\n\n{ex.Message}\n\nRestart BlueStacks CFG Editor as administrator and try again.",
+                $"Windows denied access to a protected BlueStacks path.\n\n{ex.Message}\n\nRestart BrawlStacks Editor as administrator and try again.",
                 title,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);

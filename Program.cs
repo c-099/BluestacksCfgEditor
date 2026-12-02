@@ -1,4 +1,4 @@
-namespace BluestacksCfgEditor
+namespace BrawlStacksEditor
 {
     internal static class Program
     {
@@ -6,7 +6,7 @@ namespace BluestacksCfgEditor
         private static void Main()
         {
             ApplicationConfiguration.Initialize();
-            Application.ThreadException += (_, e) => ErrorLogger.ShowUnexpectedError(null, "BlueStacks CFG Editor Error", e.Exception);
+            Application.ThreadException += (_, e) => ErrorLogger.ShowUnexpectedError(null, "BrawlStacks Editor Error", e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             {
                 Exception exception = e.ExceptionObject as Exception
@@ -20,7 +20,7 @@ namespace BluestacksCfgEditor
             }
             catch (Exception ex)
             {
-                ErrorLogger.ShowUnexpectedError(null, "BlueStacks CFG Editor Error", ex);
+                ErrorLogger.ShowUnexpectedError(null, "BrawlStacks Editor Error", ex);
             }
         }
     }

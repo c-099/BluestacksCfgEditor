@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #include <cstdint>
 #include <vector>
 #include <psapi.h>
@@ -11,6 +12,7 @@
 #include <atomic>
 #include <bit>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdarg>
 #include <cmath>
@@ -20,10 +22,14 @@
 #include <initializer_list>
 #include <intrin.h>
 #include <iterator>
+#include <memory>
 #include <numbers>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
+
+#pragma comment(lib, "Shell32.lib")
 
 // ========================================================================
 // 1. DINPUT8 PROXY FORWARDER
@@ -130,6 +136,11 @@ typedef void*(__fastcall* ImgdGetVertexAttribStateFn)(void* detectCtx, int index
 extern ImgdGetVertexAttribStateFn pImgdGetVertexAttribState;
 extern bool gImgdColorSlotFallbackEnabled;
 extern bool gImgdColorMatchIgnoreAlpha;
+constexpr uint32_t kNoImgdNonzeroAlphaRgb = 0x1000000;
+std::atomic<uint32_t> gImgdNonzeroAlphaRgb{kNoImgdNonzeroAlphaRgb};
+using ImgdAlternateColors = std::vector<uint32_t>;
+std::atomic<std::shared_ptr<const ImgdAlternateColors>> gImgdNonzeroAlphaAlternateColors;
+std::atomic<int> gImgdNonzeroAlphaRgbTolerance{0};
 
 // The triangle scan of HD-Player's Imgd color marker matcher, kept byte-for-
 // byte compatible with the working runtime behavior of the original patch.
@@ -139,7 +150,8 @@ uint8_t ScanImgdMarkerColorStream(
     int p4,
     short* outIdx,
     uint32_t mc,
-    void* callerReturnAddress) {
+    void* callerReturnAddress,
+    int colorSlot = 3) {
 
     if (!scanState || !outIdx) return 0;
     if (scanState->compCount != 4 || scanState->type != 0x1401) return 0;
@@ -185,10 +197,36 @@ uint8_t ScanImgdMarkerColorStream(
         idxType,
         stride);
 
-    // mc is packed as 0xRRGGBBAA and compared byte-for-byte against the first
-    // resolved vertex color in each candidate triangle.
+    // mc is packed as 0xRRGGBBAA and compared against the first resolved
+    // vertex color in each candidate triangle.
     uint8_t t0 = (mc >> 24) & 0xFF, t1 = (mc >> 16) & 0xFF;
     uint8_t t2 = (mc >> 8) & 0xFF,  t3 = mc & 0xFF;
+    const bool hasColorOverride = (mc >> 8) == gImgdNonzeroAlphaRgb.load(std::memory_order_relaxed);
+    const bool ignoreAlpha = gImgdColorMatchIgnoreAlpha;
+    const int rgbTolerance = hasColorOverride
+        ? gImgdNonzeroAlphaRgbTolerance.load(std::memory_order_relaxed) : 0;
+    const auto alternateColors = hasColorOverride
+        ? gImgdNonzeroAlphaAlternateColors.load(std::memory_order_relaxed) : nullptr;
+
+    // Sample each color stream separately so the primary stream cannot
+    // suppress a sample from the fallback stream that contains the tint.
+    static thread_local ULONGLONG lastColorLog[8] = {};
+    ULONGLONG sampleTime = 0;
+    if (hasColorOverride && (GetAsyncKeyState('E') & 0x8000)) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - lastColorLog[colorSlot] >= 125) {
+            sampleTime = now;
+        }
+    }
+    uint32_t closestRgba = 0;
+    unsigned int closestVertex = 0;
+    int closestDelta = 256;
+    auto logColorSample = [&](const char* result, uint32_t rgba, unsigned int vertex, int delta) {
+        lastColorLog[colorSlot] = sampleTime;
+        DebugPrint(
+            "IMGD E color: tick=%llu slot=%d target=#%06X tolerance=%d %s rgba=0x%08X alpha=%u delta=%d vertex=%u\n",
+            sampleTime, colorSlot, mc >> 8, rgbTolerance, result, rgba, rgba & 0xFF, delta, vertex);
+    };
 
     // mode 5 needs overlapping candidates, so it advances one index at a time.
     // Other modes scan independent triangle triplets.
@@ -221,8 +259,29 @@ uint8_t ScanImgdMarkerColorStream(
         // stream positions, not the resolved vertex ids, because the caller
         // expects texture-coordinate/index positions.
         uint8_t* cPtr = colorBuf + (v0 * stride);
-        bool colorMatches = cPtr[0] == t0 && cPtr[1] == t1 && cPtr[2] == t2 &&
-                            (gImgdColorMatchIgnoreAlpha || cPtr[3] == t3);
+        const int redDelta = std::abs(cPtr[0] - t0);
+        const int greenDelta = std::abs(cPtr[1] - t1);
+        const int blueDelta = std::abs(cPtr[2] - t2);
+        const uint32_t vertexRgb = (static_cast<uint32_t>(cPtr[0]) << 16) |
+            (static_cast<uint32_t>(cPtr[1]) << 8) | cPtr[2];
+        const bool alternateMatches = alternateColors &&
+            std::find(alternateColors->begin(), alternateColors->end(), vertexRgb) != alternateColors->end();
+        bool colorMatches = (alternateMatches || (redDelta <= rgbTolerance &&
+                            greenDelta <= rgbTolerance &&
+                            blueDelta <= rgbTolerance)) &&
+                            (ignoreAlpha || (hasColorOverride ? cPtr[3] != 0 : cPtr[3] == t3));
+        if (sampleTime && (colorMatches || (cPtr[2] > cPtr[0] && cPtr[2] >= cPtr[1]))) {
+            const int delta = std::max({redDelta, greenDelta, blueDelta});
+            if (colorMatches || delta < closestDelta) {
+                closestRgba = (vertexRgb << 8) | cPtr[3];
+                closestVertex = v0;
+                closestDelta = delta;
+            }
+            if (colorMatches) {
+                logColorSample(alternateMatches ? "match alternate" : "match",
+                    closestRgba, closestVertex, closestDelta);
+            }
+        }
         if (colorMatches) {
             LogImageMarkerProbeMatch(
                 callerReturnAddress,
@@ -245,6 +304,9 @@ uint8_t ScanImgdMarkerColorStream(
             return 1;
         }
         endIdx += step;
+    }
+    if (sampleTime && closestDelta < 256) {
+        logColorSample("miss", closestRgba, closestVertex, closestDelta);
     }
     return 0;
 }
@@ -293,7 +355,8 @@ uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uin
             p4,
             outIdx,
             mc,
-            callerReturnAddress);
+            callerReturnAddress,
+            slot);
         if (altResult) {
             DebugPrint(
                 "IMGD marker color 0x%08X found in attrib slot %d (slot 3 miss)\n",
@@ -663,6 +726,7 @@ bool gMOBASkillDebugOutputEnabled = true;
 bool gImgdMatchDebugOutputEnabled = false;
 int gImgdMinTextureSize = 64;
 int gImgdDetectThrottleMs = 50;
+bool gImgdNajiaFullTextureCrcEnabled = true;
 HMODULE gHdPlayerModuleBase = nullptr;
 bool gDebugConsoleEnabled = true;
 std::atomic<bool> gSuppressEmulatorMouseWheel = false;
@@ -1038,8 +1102,10 @@ void CustomMOBASkillComputeAimCoordsImpl(
     }
     double aimDeltaXPercent = originalAimX - originXPercent;
     double aimDeltaYPercent = originalAimY - originYPercent;
-    double aimLengthPercent = std::sqrt(
-        aimDeltaXPercent * aimDeltaXPercent + aimDeltaYPercent * aimDeltaYPercent);
+    // Measure the original stick displacement in screen percent, with zero degrees at north.
+    const double xSquared = aimDeltaXPercent * aimDeltaXPercent;
+    const double lengthSquared = xSquared + aimDeltaYPercent * aimDeltaYPercent;
+    const double aimLengthPercent = std::sqrt(lengthSquared);
     constexpr double radiansPerDegree = 3.14159265358979323846 / 180.0;
     double aimAzimuthDeg = std::atan2(aimDeltaXPercent, -aimDeltaYPercent) / radiansPerDegree;
     // skillRuntime +0xD8 is the current character/control X position
@@ -1054,20 +1120,35 @@ void CustomMOBASkillComputeAimCoordsImpl(
 
     const double azimuth = std::abs(aimAzimuthDeg);
     const auto& northRamp = gMOBASkillNorthRotationRamp;
+    // Blend axis reach from north to south using the original heading.
     const double southWeight = SmoothStep(0.0, 180.0, azimuth);
     const double yReachScale = std::lerp(gMOBASkillNorthYReachScale, gMOBASkillSouthYReachScale, southWeight);
     const double xReachScale = std::lerp(gMOBASkillNorthXReachScale, gMOBASkillSouthXReachScale, southWeight);
-    // Each angle supplies a drag length, the reach it should match, and the fade end.
-    const double northToDiagonal = SmoothStep(0.0, 45.0, azimuth);
-    const double diagonalToSide = SmoothStep(45.0, 90.0, azimuth);
-    const double fullBoostLength = std::lerp(std::lerp(1.00, 1.07, northToDiagonal), 0.69, diagonalToSide);
-    const double targetLength = std::lerp(std::lerp(2.74, 2.30, northToDiagonal), 1.71, diagonalToSide);
-    const double boostFadeEnd = std::lerp(std::lerp(10.59, 7.95, northToDiagonal), 6.88, diagonalToSide);
+    // Each calibration maps a short drag to a target reach before axis scaling.
+    // SmoothStep holds the side calibration for all headings beyond 90 degrees.
+    struct DragCalibration {
+        double fullBoostLength;
+        double targetLength;
+        double fadeEnd;
+    };
+    constexpr DragCalibration north{1.00, 2.74, 10.59};
+    constexpr DragCalibration diagonal{1.07, 2.30, 7.95};
+    constexpr DragCalibration sideDrag{0.69, 1.71, 6.88};
+    const bool nearNorth = azimuth <= 45.0;
+    const auto& from = nearNorth ? north : diagonal;
+    const auto& to = nearNorth ? diagonal : sideDrag;
+    const double blend = nearNorth ? SmoothStep(0.0, 45.0, azimuth) : SmoothStep(45.0, 90.0, azimuth);
+    const double fullBoostLength = std::lerp(from.fullBoostLength, to.fullBoostLength, blend);
+    const double targetLength = std::lerp(from.targetLength, to.targetLength, blend);
+    const double boostFadeEnd = std::lerp(from.fadeEnd, to.fadeEnd, blend);
+
+    // Extra reach peaks at the calibrated drag and fades with longer drags and southerly aim.
     const double boostWeight = SmoothStep(0.0, fullBoostLength, aimLengthPercent)
         * (1.0 - SmoothStep(fullBoostLength, boostFadeEnd, aimLengthPercent))
         * (1.0 - SmoothStep(90.0, 180.0, azimuth));
     const double reachBoost = (targetLength - fullBoostLength) * boostWeight;
     const double boostScale = aimLengthPercent > 0.0 ? 1.0 + reachBoost / aimLengthPercent : 1.0;
+    // Character X selects the screen edge and how far into its correction zone we are.
     double unscaledXBias = 0.0;
     double closeness = 0.0;
     double leftEdgeEnd = gMOBASkillLeftEdgeXPercent + gMOBASkillEdgeThresholdPercent;
@@ -1087,12 +1168,17 @@ void CustomMOBASkillComputeAimCoordsImpl(
 
     const double edgeLengthScale = std::min(aimLengthPercent / gMOBASkillEdgeRotationReferenceLength, 1.0);
     const double edgeRotationWeight = std::min(std::abs(unscaledXBias), 1.0) * edgeLengthScale;
-    const double edgeRotationScale = 1.0 + gMOBASkillEdgeRotationStrength * edgeRotationWeight;
-    const double horizontalSine = std::sin(azimuth * radiansPerDegree);
-    const double horizontalWeight = horizontalSine * horizontalSine;
+    // Increase both edge rotation terms smoothly from normal strength at horizontal
+    // aim to double strength at due south.
+    const double southEdgeGain = 1.0 + SmoothStep(90.0, 180.0, azimuth);
+    const double edgeRotationScale = 1.0 + gMOBASkillEdgeRotationStrength * edgeRotationWeight * southEdgeGain;
+    // dx squared / length squared is sin²(azimuth). The edge turn peaks at both
+    // vertical headings and vanishes for horizontal aim.
+    const double horizontalWeight = lengthSquared > 0.0 ? xSquared / lengthSquared : 0.0;
     const double edgeAngleWeight = 1.0 - horizontalWeight * horizontalWeight * horizontalWeight;
-    const double edgeNearNorthRotationDeg = outAimY
-        ? std::copysign(gMOBASkillEdgeNearNorthRotationDegrees * edgeRotationWeight * edgeAngleWeight, unscaledXBias)
+    const double edgeVerticalRotationDeg = outAimY
+        ? std::copysign(gMOBASkillEdgeNearNorthRotationDegrees * edgeRotationWeight * edgeAngleWeight * southEdgeGain,
+                        unscaledXBias)
         : 0.0;
     double baseRotationDeg = 0.0;
     double appliedRotationDeg = 0.0;
@@ -1101,34 +1187,40 @@ void CustomMOBASkillComputeAimCoordsImpl(
     double scaledDeltaX = correctedDeltaX;
     double scaledDeltaY = correctedDeltaY;
     if (outAimY) {
-          const double diagonalSine = std::sin(2.0 * azimuth * radiansPerDegree);
-          const double diagonalWeight = diagonalSine * diagonalSine;
-          const double northRampProgress = SmoothStep(northRamp.startAngle, northRamp.endAngle, azimuth);
-          const double lateNorthGain = 1.0 + 0.9 * northRampProgress * northRampProgress * northRampProgress;
-          const double northRotationWeight = 4.0 * northRampProgress * (1.0 - northRampProgress) * lateNorthGain;
-          const double southFadeProgress = (azimuth - 45.0) / (180.0 - 45.0);
-          const double southFadeWeight = (1.0 - SmoothStep(45.0, 180.0, azimuth))
-              * (1.0 - 0.35 * southFadeProgress * southFadeProgress);
-          const double southDirectionWeight = 1.0 - 2.0 * SmoothStep(60.0, 120.0, azimuth);
-          const double southRotationWeight = southDirectionWeight
-              * std::lerp(southFadeWeight, diagonalWeight, 0.40);
-          const double rotationDegrees = azimuth <= 90.0
-              ? northRotationWeight * gMOBASkillNorthDiagonalCorrectionDegrees
-              : southRotationWeight * gMOBASkillSouthCorrectionDegrees;
-          const double side = std::copysign(1.0, aimDeltaXPercent);
-          baseRotationDeg = side * rotationDegrees;
-          appliedRotationDeg = baseRotationDeg * edgeRotationScale + edgeNearNorthRotationDeg;
-          if (appliedRotationDeg != 0.0) {
-              const double rotation = appliedRotationDeg * radiansPerDegree;
-              const double cosRotation = std::cos(rotation);
-              const double sinRotation = std::sin(rotation);
-              correctedDeltaX = aimDeltaXPercent * cosRotation - aimDeltaYPercent * sinRotation;
-              correctedDeltaY = aimDeltaXPercent * sinRotation + aimDeltaYPercent * cosRotation;
-          }
-          scaledDeltaX = correctedDeltaX * xReachScale;
-          scaledDeltaY = correctedDeltaY * yReachScale;
-          *outAimX = originXPercent + scaledDeltaX * boostScale;
-          *outAimY = originYPercent + scaledDeltaY * boostScale;
+        double rotationDegrees;
+        if (azimuth <= 90.0) {
+            // The northern turn peaks inside the configured ramp, weighted toward its far end.
+            const double northRampProgress = SmoothStep(northRamp.startAngle, northRamp.endAngle, azimuth);
+            const double lateNorthGain = 1.0 + 0.9 * northRampProgress * northRampProgress * northRampProgress;
+            const double northRotationWeight = 4.0 * northRampProgress * (1.0 - northRampProgress) * lateNorthGain;
+            rotationDegrees = northRotationWeight * gMOBASkillNorthDiagonalCorrectionDegrees;
+        } else {
+            // Blend the southern fade with sin²(2 * azimuth), which peaks on the diagonals.
+            const double diagonalWeight = 4.0 * horizontalWeight * (1.0 - horizontalWeight);
+            const double southFadeProgress = (azimuth - 45.0) / (180.0 - 45.0);
+            const double southFadeWeight = (1.0 - SmoothStep(45.0, 180.0, azimuth))
+                * (1.0 - 0.35 * southFadeProgress * southFadeProgress);
+            const double southDirectionWeight = 1.0 - 2.0 * SmoothStep(60.0, 120.0, azimuth);
+            const double southRotationWeight = southDirectionWeight
+                * std::lerp(southFadeWeight, diagonalWeight, 0.40);
+            rotationDegrees = southRotationWeight * gMOBASkillSouthCorrectionDegrees;
+        }
+        // Mirror the base turn across the vertical axis, then apply the screen-edge adjustment.
+        const double side = std::copysign(1.0, aimDeltaXPercent);
+        baseRotationDeg = side * rotationDegrees;
+        appliedRotationDeg = baseRotationDeg * edgeRotationScale + edgeVerticalRotationDeg;
+        if (appliedRotationDeg != 0.0) {
+            const double rotation = appliedRotationDeg * radiansPerDegree;
+            const double cosRotation = std::cos(rotation);
+            const double sinRotation = std::sin(rotation);
+            correctedDeltaX = aimDeltaXPercent * cosRotation - aimDeltaYPercent * sinRotation;
+            correctedDeltaY = aimDeltaXPercent * sinRotation + aimDeltaYPercent * cosRotation;
+        }
+        // Scale the rotated axes separately, then apply the radial boost about the stick origin.
+        scaledDeltaX = correctedDeltaX * xReachScale;
+        scaledDeltaY = correctedDeltaY * yReachScale;
+        *outAimX = originXPercent + scaledDeltaX * boostScale;
+        *outAimY = originYPercent + scaledDeltaY * boostScale;
     }
 
     DWORD now = GetTickCount64();
@@ -1146,7 +1238,7 @@ void CustomMOBASkillComputeAimCoordsImpl(
              "  edgeCloseness=%.4g maxXBias=%.4g unscaledXBias=%+.4g edgeRotationWeight=%.4g"
              " edgeRotationStrength=%.4g edgeRotationScale=%.4g baseRotationDeg=%+.4g"
              " edgeAddedRotationDeg=%+.4g edgeNearNorthSetting=%.4g"
-             " edgeNearNorthRotationDeg=%+.4g edgeAngleWeight=%.4g"
+             " edgeVerticalRotationDeg=%+.4g edgeAngleWeight=%.4g"
              " edgeLengthRef=%.4g edgeLengthScale=%.4g finalAzimuthDeg=%+.5g\n\n",
             characterXPercent,
             characterYPercent,
@@ -1194,7 +1286,7 @@ void CustomMOBASkillComputeAimCoordsImpl(
             baseRotationDeg,
             appliedRotationDeg - baseRotationDeg,
             gMOBASkillEdgeNearNorthRotationDegrees,
-            edgeNearNorthRotationDeg,
+            edgeVerticalRotationDeg,
             edgeAngleWeight,
             gMOBASkillEdgeRotationReferenceLength,
             edgeLengthScale,
@@ -1903,36 +1995,17 @@ int EffectiveImgdMinTextureSize() {
     return gImgdMinTextureSize > 4 ? gImgdMinTextureSize : 4;
 }
 
-LONG gImgdTinyTextureSkipCount = 0;
-DWORD gImgdTinyTextureLastLogTick = 0;
-
-void LogImgdTinyTextureSkip(unsigned int width, unsigned int height, unsigned int minSize) {
-    LONG skipCount = InterlockedIncrement(&gImgdTinyTextureSkipCount);
-    DWORD now = GetTickCount();
-    if (skipCount > 20 && now - gImgdTinyTextureLastLogTick < 2000) {
-        return;
-    }
-
-    gImgdTinyTextureLastLogTick = now;
-    DebugPrint(
-        "IMGD tiny texture skipped: %u x %u (min %u, total=%ld)\n",
-        width,
-        height,
-        minSize,
-        skipCount);
-}
+constexpr char kDefaultImgdCustomTextureResolutions[] = "430x766";
+using ImgdTextureResolutions = std::vector<std::pair<unsigned int, unsigned int>>;
+std::atomic<std::shared_ptr<const ImgdTextureResolutions>> gImgdCustomTextureResolutions;
+unsigned int gImgdAtlasSize = 2048;
 
 bool ShouldSkipImgdTexture(unsigned int width, unsigned int height) {
-    unsigned int minSize = static_cast<unsigned int>(EffectiveImgdMinTextureSize());
-    //if (width >= minSize && height >= minSize) {
-		if ( (width == 4096 && height == 4096) || (width == 430 && height == 766) ) {
-			return false;
-		}
-        //return false;
-    //}
-
-    //LogImgdTinyTextureSkip(width, height, minSize);
-    return true;
+    if (width == height && (width == 2048 || width == 4096)) {
+        return width != gImgdAtlasSize;
+    }
+    auto resolutions = gImgdCustomTextureResolutions.load();
+    return std::find(resolutions->begin(), resolutions->end(), std::pair{width, height}) == resolutions->end();
 }
 
 typedef int64_t(__fastcall* ImgdOnTexImage2DFn)(
@@ -2711,17 +2784,82 @@ typedef int64_t(__fastcall* StdUnorderedMapFindOrAddFn)(
 
 StdUnorderedMapFindOrAddFn pOriginalStdUnorderedMapFindOrAdd = nullptr;
 
+std::atomic<int> gImgdNajiaPredictionMs{25};
+
+// Work in the same screen percentages that the (Najia) origin expression
+// consumes. TextureCoord is an atlas coordinate and stays untouched.
+void UpdateNajiaScreenOrigin(void* map, void* descriptor, int predictionMs) {
+    struct Track {
+        void* map;
+        void* descriptor;
+        ULONGLONG time;
+        double rawX, rawY;
+        double filteredX, filteredY;
+        double velocityX, velocityY;
+    };
+    static thread_local Track track{};
+    auto* position = reinterpret_cast<double*>(static_cast<uint8_t*>(descriptor) + 0x88);
+    const double x = position[0];
+    const double y = position[1];
+    if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || x > 100 || y < 0 || y > 100 ||
+        (x == 0 && y == 0)) {
+        track = {};
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG elapsed = now - track.time;
+    if (track.map != map || track.descriptor != descriptor || elapsed > 350 ||
+        std::hypot(x - track.rawX, y - track.rawY) > 12.0) {
+        track = {map, descriptor, now, x, y, x, y, 0.0, 0.0};
+        return;
+    }
+    if (elapsed == 0) {
+        return;
+    }
+
+    const double dt = static_cast<double>(elapsed);
+    const double weight = dt / (dt + 20.0);
+    track.filteredX = std::lerp(track.filteredX, x, weight);
+    track.filteredY = std::lerp(track.filteredY, y, weight);
+    track.velocityX = std::lerp(track.velocityX, (x - track.rawX) / dt, weight);
+    track.velocityY = std::lerp(track.velocityY, (y - track.rawY) / dt, weight);
+    track.rawX = x;
+    track.rawY = y;
+    track.time = now;
+
+    // Bound the corrected origin relative to the actual sample so noisy
+    // detections cannot pull it far from the visible marker.
+    double offsetX = track.filteredX + track.velocityX * predictionMs - x;
+    double offsetY = track.filteredY + track.velocityY * predictionMs - y;
+    const double offset = std::hypot(offsetX, offsetY);
+    if (offset > 2.0) {
+        offsetX *= 2.0 / offset;
+        offsetY *= 2.0 / offset;
+    }
+    position[0] = std::clamp(x + offsetX, 0.0, 100.0);
+    position[1] = std::clamp(y + offsetY, 0.0, 100.0);
+    if (gImgdMatchDebugOutputEnabled) {
+        DebugPrint("IMGD Najia origin: raw=(%.3f, %.3f) corrected=(%.3f, %.3f) sample=%llu ms lead=%d ms\n",
+            x, y, position[0], position[1], elapsed, predictionMs);
+    }
+}
+
 int64_t __fastcall CustomStdUnorderedMapFindOrAdd(void* map, int64_t scratch, void* descriptor) {
     void* returnAddress = _ReturnAddress();
+    const int najiaPredictionMs = gImgdNajiaPredictionMs.load(std::memory_order_relaxed);
 
-    if (gImgdMatchDebugOutputEnabled && gHdPlayerModuleBase && descriptor) {
+    if ((gImgdMatchDebugOutputEnabled || najiaPredictionMs > 0) && gHdPlayerModuleBase && descriptor) {
         uintptr_t expectedReturnAddress =
             reinterpret_cast<uintptr_t>(gHdPlayerModuleBase) + kImgdMatchDescriptorCallSiteRva;
         if (reinterpret_cast<uintptr_t>(returnAddress) == expectedReturnAddress) {
             __try {
                 ImgdDescriptorMatchInfo info = {};
                 if (ReadImgdDescriptorMatchInfo(descriptor, &info)) {
-                    if (info.detectColor) {
+                    if (najiaPredictionMs > 0 && strcmp(info.imageId, "Najia") == 0) {
+                        UpdateNajiaScreenOrigin(map, descriptor, najiaPredictionMs);
+                    }
+                    if (gImgdMatchDebugOutputEnabled && info.detectColor) {
                         // DetectColor images only match when this exact vertex
                         // color is present, so the cfg value is the found color.
                         DebugPrint(
@@ -2729,7 +2867,7 @@ int64_t __fastcall CustomStdUnorderedMapFindOrAdd(void* map, int64_t scratch, vo
                             info.imageId[0] ? info.imageId : "<empty>",
                             info.textureCrc,
                             info.matchColor);
-                    } else {
+                    } else if (gImgdMatchDebugOutputEnabled) {
                         DebugPrint(
                             "IMGD match imageId=%s crc=0x%08X detectColor=0\n",
                             info.imageId[0] ? info.imageId : "<empty>",
@@ -3880,7 +4018,197 @@ void ApplyImgdDetectThrottleSetting() {
         static_cast<unsigned long>(currentMicros));
 }
 
-bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
+std::string_view TrimImgdSetting(std::string_view text) {
+    const auto start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string_view::npos) {
+        return {};
+    }
+    return text.substr(start, text.find_last_not_of(" \t\r\n") - start + 1);
+}
+
+unsigned int ParseImgdPositiveNumber(std::string_view text) {
+    text = TrimImgdSetting(text);
+    if (text.empty()) {
+        return 0;
+    }
+    unsigned int value = 0;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    return result.ec == std::errc{} && result.ptr == end ? value : 0;
+}
+
+ImgdAlternateColors ParseImgdAlternateColors(std::string_view text) {
+    ImgdAlternateColors colors;
+    while (!text.empty()) {
+        const auto comma = text.find(',');
+        auto color = TrimImgdSetting(text.substr(0, comma));
+        int base = 10;
+        if (color.starts_with("0x") || color.starts_with("0X")) {
+            color.remove_prefix(2);
+            base = 16;
+        } else if (color.starts_with('#')) {
+            color.remove_prefix(1);
+            base = 16;
+        }
+        if (!color.empty()) {
+            uint32_t rgb = 0;
+            const auto end = color.data() + color.size();
+            const auto parsed = std::from_chars(color.data(), end, rgb, base);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && rgb < kNoImgdNonzeroAlphaRgb) {
+                colors.push_back(rgb);
+            }
+        }
+        if (comma == std::string_view::npos) break;
+        text.remove_prefix(comma + 1);
+    }
+    return colors;
+}
+
+void SetImgdCustomTextureResolutions(std::string_view setting) {
+    auto resolutions = std::make_shared<ImgdTextureResolutions>();
+    while (!setting.empty()) {
+        const auto separator = setting.find(',');
+        const auto resolution = setting.substr(0, separator);
+        const auto axis = resolution.find_first_of("xX");
+        if (axis != std::string_view::npos) {
+            const unsigned int width = ParseImgdPositiveNumber(resolution.substr(0, axis));
+            const unsigned int height = ParseImgdPositiveNumber(resolution.substr(axis + 1));
+            if (width && height && !(width == height && (width == 2048 || width == 4096))) {
+                resolutions->emplace_back(width, height);
+            }
+        }
+        if (separator == std::string_view::npos) {
+            break;
+        }
+        setting.remove_prefix(separator + 1);
+    }
+    gImgdCustomTextureResolutions.store(std::move(resolutions));
+}
+
+struct ImgdRamSetting {
+    unsigned int ramMb = 0;
+    std::string source;
+};
+
+ImgdRamSetting ReadImgdInstanceRam(const std::string& confPath) {
+    std::string instance;
+    constexpr std::wstring_view instanceOption = L"--instance";
+    constexpr std::wstring_view instancePrefix = L"--instance=";
+    int count = 0;
+    if (auto args = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        for (int i = 1; i < count; ++i) {
+            std::wstring_view argument = args[i];
+            std::wstring_view name;
+            if (argument == instanceOption && i + 1 < count) {
+                name = args[i + 1];
+            } else if (argument.starts_with(instancePrefix)) {
+                name = argument.substr(instancePrefix.size());
+            }
+            if (!name.empty()) {
+                const int nameLength = static_cast<int>(name.size());
+                const int utf8Length = WideCharToMultiByte(
+                    CP_UTF8, 0, name.data(), nameLength, nullptr, 0, nullptr, nullptr);
+                if (utf8Length > 0) {
+                    instance.resize(utf8Length);
+                    WideCharToMultiByte(
+                        CP_UTF8, 0, name.data(), nameLength, instance.data(), utf8Length, nullptr, nullptr);
+                }
+                break;
+            }
+        }
+        LocalFree(args);
+    }
+
+    const std::string instanceKey = "bst.instance." + instance + ".ram";
+    ImgdRamSetting defaultRam;
+    ImgdRamSetting singleInstanceRam;
+    int configuredInstances = 0;
+    std::ifstream conf(confPath);
+    if (!conf) {
+        return {0, "configuration could not be opened"};
+    }
+    for (std::string line; std::getline(conf, line);) {
+        const auto equals = line.find('=');
+        if (equals == std::string::npos) {
+            continue;
+        }
+        const auto key = TrimImgdSetting(std::string_view(line).substr(0, equals));
+        auto value = TrimImgdSetting(std::string_view(line).substr(equals + 1));
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+            value = value.substr(1, value.size() - 2);
+        }
+        const unsigned int ramMb = ParseImgdPositiveNumber(value);
+        if (!ramMb) {
+            continue;
+        }
+        if (!instance.empty() && key == instanceKey) {
+            return {ramMb, instanceKey};
+        }
+        if (key == "bst.fresh_cpu_ram") {
+            defaultRam = {ramMb, std::string(key)};
+        } else if (key.starts_with("bst.instance.") && key.ends_with(".ram")) {
+            singleInstanceRam = {ramMb, std::string(key)};
+            ++configuredInstances;
+        }
+    }
+    if (instance.empty() && configuredInstances == 1) {
+        return singleInstanceRam;
+    }
+    return defaultRam.ramMb ? defaultRam : ImgdRamSetting{0, "no usable RAM setting found"};
+}
+
+void ApplyImgdNajiaFullTextureCrcSetting() {
+    if (!gHdPlayerModuleBase) {
+        return;
+    }
+
+    // HD-Player 5.22.286.1003, imgdUpdateTextureCRC. When the Brawl Stars
+    // flag is set, the dump-package length decides whether to apply the
+    // atlas-size filter. Jump directly to the existing full CRC calculation.
+    constexpr uintptr_t gateRva = 0x4026F9;
+    constexpr size_t branchOffset = 14;
+    constexpr uint8_t conditionalJump = 0x75;
+    constexpr uint8_t unconditionalJump = 0xEB;
+    constexpr uint8_t gateBytes[] = {
+        0x80, 0xB8, 0x80, 0x00, 0x00, 0x00, 0x00, 0x74, 0x21,
+        0x48, 0x83, 0x78, 0x70, 0x00, conditionalJump, 0x1A,
+        0x81, 0xFE, 0x00, 0x08, 0x00, 0x00, 0x75, 0x06, 0x3B, 0xFE,
+        0x74, 0x0E, 0xEB, 0x1A, 0x81, 0xFE, 0x00, 0x10, 0x00, 0x00,
+        0x75, 0x12, 0x3B, 0xFE, 0x75, 0x0E, 0x48, 0x63, 0xD3
+    };
+    auto* gate = reinterpret_cast<uint8_t*>(gHdPlayerModuleBase) + gateRva;
+    if (!IsRvaInsideModule(gHdPlayerModuleBase, gateRva + sizeof(gateBytes) - 1) ||
+        memcmp(gate, gateBytes, branchOffset) != 0 ||
+        memcmp(gate + branchOffset + 1, gateBytes + branchOffset + 1,
+               sizeof(gateBytes) - branchOffset - 1) != 0 ||
+        (gate[branchOffset] != conditionalJump && gate[branchOffset] != unconditionalJump)) {
+        DebugPrint("Najia full texture CRC: unsupported HD-Player code layout\n");
+        return;
+    }
+
+    uint8_t* branch = gate + branchOffset;
+    const uint8_t desired = gImgdNajiaFullTextureCrcEnabled ? unconditionalJump : conditionalJump;
+    if (*branch == desired) {
+        return;
+    }
+
+    DWORD oldProtect = 0;
+    if (!VirtualProtect(branch, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+        DebugPrint("Najia full texture CRC: VirtualProtect failed (error %lu)\n", GetLastError());
+        return;
+    }
+
+    // Both jumps use the same displacement, so only the opcode changes.
+    *reinterpret_cast<volatile uint8_t*>(branch) = desired;
+    FlushInstructionCache(GetCurrentProcess(), branch, 1);
+    DWORD previousProtect = 0;
+    if (!VirtualProtect(branch, 1, oldProtect, &previousProtect)) {
+        DebugPrint("Najia full texture CRC: failed to restore page protection (error %lu)\n", GetLastError());
+    }
+    DebugPrint("Najia full texture CRC %s\n", gImgdNajiaFullTextureCrcEnabled ? "enabled" : "disabled");
+}
+
+bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup = false) {
     std::string json;
     if (!ReadWholeFile(wrapperPath, &json)) {
         DebugPrint("Wrapper settings: failed to read %s\n", wrapperPath.c_str());
@@ -3910,8 +4238,14 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     double imgdMatchDebugOutputEnabled = gImgdMatchDebugOutputEnabled ? 1.0 : 0.0;
     double imgdColorSlotFallbackEnabled = gImgdColorSlotFallbackEnabled ? 1.0 : 0.0;
     double imgdColorMatchIgnoreAlpha = gImgdColorMatchIgnoreAlpha ? 1.0 : 0.0;
+    uint32_t imgdNonzeroAlphaRgb = kNoImgdNonzeroAlphaRgb;
+    ImgdAlternateColors imgdAlternateColors;
+    uint32_t imgdNonzeroAlphaRgbTolerance = 0;
     double imgdMinTextureSize = static_cast<double>(gImgdMinTextureSize);
     double imgdDetectThrottleMs = static_cast<double>(gImgdDetectThrottleMs);
+    double imgdNajiaFullTextureCrcEnabled = 1.0;
+    double imgdNajiaPredictionMs = 25.0;
+    std::string imgdCustomTextureResolutions = kDefaultImgdCustomTextureResolutions;
     uint32_t imageMarkerProbeColor = gImageMarkerProbeColor;
     std::string customCursorMousePath = gCustomCursorMousePath;
     std::string customCursorMobaPath = gCustomCursorMobaPath;
@@ -3949,8 +4283,22 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     foundAny |= ExtractJsonNumber(json, "gImgdMatchDebugOutputEnabled", &imgdMatchDebugOutputEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdColorSlotFallbackEnabled", &imgdColorSlotFallbackEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdColorMatchIgnoreAlpha", &imgdColorMatchIgnoreAlpha);
+    foundAny |= ExtractJsonUInt32(json, "gImgdNonzeroAlphaRgb", &imgdNonzeroAlphaRgb);
+    std::string imgdAlternateColorText;
+    uint32_t legacyAlternateRgb = kNoImgdNonzeroAlphaRgb;
+    if (ExtractJsonString(json, "gImgdNonzeroAlphaAlternateRgb", &imgdAlternateColorText)) {
+        imgdAlternateColors = ParseImgdAlternateColors(imgdAlternateColorText);
+        foundAny = true;
+    } else if (ExtractJsonUInt32(json, "gImgdNonzeroAlphaAlternateRgb", &legacyAlternateRgb)) {
+        if (legacyAlternateRgb < kNoImgdNonzeroAlphaRgb) imgdAlternateColors.push_back(legacyAlternateRgb);
+        foundAny = true;
+    }
+    foundAny |= ExtractJsonUInt32(json, "gImgdNonzeroAlphaRgbTolerance", &imgdNonzeroAlphaRgbTolerance);
     foundAny |= ExtractJsonNumber(json, "gImgdMinTextureSize", &imgdMinTextureSize);
     foundAny |= ExtractJsonNumber(json, "gImgdDetectThrottleMs", &imgdDetectThrottleMs);
+    foundAny |= ExtractJsonNumber(json, "gImgdNajiaFullTextureCrcEnabled", &imgdNajiaFullTextureCrcEnabled);
+    foundAny |= ExtractJsonNumber(json, "gImgdNajiaPredictionMs", &imgdNajiaPredictionMs);
+    foundAny |= ExtractJsonString(json, "gImgdCustomTextureResolutions", &imgdCustomTextureResolutions);
     foundAny |= ExtractJsonUInt32(json, "gImageMarkerProbeColor", &imageMarkerProbeColor);
     foundAny |= ExtractJsonString(json, "gCustomCursorMousePath", &customCursorMousePath);
     foundAny |= ExtractJsonString(json, "gCustomCursorMobaPath", &customCursorMobaPath);
@@ -4002,10 +4350,21 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     gImgdMatchDebugOutputEnabled = imgdMatchDebugOutputEnabled != 0.0;
     gImgdColorSlotFallbackEnabled = imgdColorSlotFallbackEnabled != 0.0;
     gImgdColorMatchIgnoreAlpha = imgdColorMatchIgnoreAlpha != 0.0;
+    gImgdNonzeroAlphaRgb.store(imgdNonzeroAlphaRgb, std::memory_order_relaxed);
+    gImgdNonzeroAlphaAlternateColors.store(
+        std::make_shared<const ImgdAlternateColors>(imgdAlternateColors), std::memory_order_relaxed);
+    const int rgbTolerance = static_cast<int>(std::min(imgdNonzeroAlphaRgbTolerance, 255u));
+    gImgdNonzeroAlphaRgbTolerance.store(rgbTolerance, std::memory_order_relaxed);
     gImgdMinTextureSize = static_cast<int>(ClampDouble(imgdMinTextureSize, 1.0, 64.0));
     gImgdDetectThrottleMs = static_cast<int>(
         ClampDouble(imgdDetectThrottleMs, 0.0, static_cast<double>(kImgdDetectThrottleMaxMs)));
     ApplyImgdDetectThrottleSetting();
+    gImgdNajiaFullTextureCrcEnabled = imgdNajiaFullTextureCrcEnabled != 0.0;
+    gImgdNajiaPredictionMs.store(std::isfinite(imgdNajiaPredictionMs)
+        ? static_cast<int>(std::clamp(imgdNajiaPredictionMs, 0.0, 100.0)) : 25,
+        std::memory_order_relaxed);
+    SetImgdCustomTextureResolutions(imgdCustomTextureResolutions);
+    ApplyImgdNajiaFullTextureCrcSetting();
     bool previousImageMarkerProbeEnabled = gImageMarkerProbeEnabled;
     uint32_t previousImageMarkerProbeColor = gImageMarkerProbeColor;
     gImageMarkerProbeEnabled = imageMarkerProbeEnabled != 0.0;
@@ -4023,6 +4382,9 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
         gImageMarkerProbeLastCallLogTick = 0;
     }
     UpdateDebugConsoleVisibility();
+    if (startup) {
+        DebugPrint("=== Wrapper settings ===\n");
+    }
     ReloadCustomCursors();
 
     DebugPrint("Wrapper north ramp: file=%s saved=(%.6g..%.6g) keysPresent=(%d,%d)"
@@ -4056,6 +4418,15 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
         static_cast<int>(gImgdColorSlotFallbackEnabled),
         static_cast<int>(gImgdColorMatchIgnoreAlpha),
         gImgdDetectThrottleMs);
+    if (imgdNonzeroAlphaRgb < kNoImgdNonzeroAlphaRgb) {
+        const char* alphaRange = gImgdColorMatchIgnoreAlpha ? "0..255" : "1..255";
+        DebugPrint("IMGD color matching: RGB #%06X tolerance=%d per channel, alpha=%s\n",
+            imgdNonzeroAlphaRgb, rgbTolerance, alphaRange);
+        for (uint32_t alternateRgb : imgdAlternateColors) {
+            DebugPrint("IMGD color matching: alternate RGB #%06X, exact, alpha=%s\n",
+                alternateRgb, alphaRange);
+        }
+    }
     if (gImageMarkerProbeEnabled) {
         DebugPrint(
             "Image marker probe enabled: color=0x%08X log=%s\n",
@@ -4066,17 +4437,17 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath) {
     return true;
 }
 
-bool LoadWrapperSettings(const std::string& cfgPath) {
+bool LoadWrapperSettings(const std::string& cfgPath, bool startup = false) {
     std::string wrapperPath = GetWrapperCfgPath();
     if (GetFileAttributesA(wrapperPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        return LoadWrapperSettingsFromFile(wrapperPath);
+        return LoadWrapperSettingsFromFile(wrapperPath, startup);
     }
 
     DebugPrint(
         "Wrapper settings: %s was not found; falling back to %s\n",
         wrapperPath.c_str(),
         cfgPath.c_str());
-    return LoadWrapperSettingsFromFile(cfgPath);
+    return LoadWrapperSettingsFromFile(cfgPath, startup);
 }
 
 bool LoadAndApplyPackageCfgSafely(
@@ -4219,18 +4590,23 @@ bool ReloadPackageCfg(HMODULE hdPlayerModule, const std::string& cfgPath, const 
     return SetSelectedSchemeAndToastSafely(hdPlayerModule, setSchemeByNameFn, selectedSchemeName);
 }
 
+struct KmmLiveReloadStartup {
+    HMODULE module = nullptr;
+    FILETIME wrapperWriteTime = {};
+    bool hasLoadedWrapperWriteTime = false;
+};
+
 DWORD WINAPI KmmLiveReloadThread(LPVOID param) {
-    HMODULE hdPlayerModule = reinterpret_cast<HMODULE>(param);
+    const auto startup = *static_cast<const KmmLiveReloadStartup*>(param);
+    HMODULE hdPlayerModule = startup.module;
     std::vector<ReloadMarkerState> knownReloadMarkers = DiscoverReloadMarkers();
     const std::string wrapperPath = GetWrapperCfgPath();
-    FILETIME knownWrapperWriteTime = {};
-    bool hasKnownWrapperWriteTime = GetFileWriteTime(wrapperPath, &knownWrapperWriteTime);
+    FILETIME knownWrapperWriteTime = startup.wrapperWriteTime;
+    bool hasKnownWrapperWriteTime = startup.hasLoadedWrapperWriteTime;
 
-    if (!LoadWrapperSettings(GetBrawlStarsLiveCfgPath())) {
-        hasKnownWrapperWriteTime = false;
-    }
+    DebugPrint("=== Live reload ===\n");
     DebugPrint("KMM live reload thread started for %s\n", GetLiveUserFilesFolder().c_str());
-    DebugPrint("KMM live reload: watching all *.cfg.reload markers\n");
+    DebugPrint("KMM live reload: watching all *.cfg.reload markers\n\n");
 
     while (true) {
         FILETIME wrapperWriteTime = {};
@@ -4270,25 +4646,33 @@ DWORD WINAPI KmmLiveReloadThread(LPVOID param) {
 }
 
 void LogHookError(const char* step, MH_STATUS status) {
-    char buf[256] = {};
-    sprintf_s(buf, "BlueStacks dinput8 hook: %s failed with MinHook status %d\n", step, static_cast<int>(status));
-    OutputDebugStringA(buf);
-    if (gDebugConsoleAttached) {
-        printf("%s", buf);
-    }
+    DebugPrint("BlueStacks dinput8 hook: %s failed with MinHook status %d\n", step, static_cast<int>(status));
 }
 
 DWORD WINAPI MainThread(LPVOID lpReserved) {
     AppendStartupLogLine("MainThread entered");
-    if (!LoadWrapperSettings(GetBrawlStarsLiveCfgPath())) {
+    SetImgdCustomTextureResolutions(kDefaultImgdCustomTextureResolutions);
+    const std::string confPath = GetBlueStacksDataRoot() + "\\bluestacks.conf";
+    const ImgdRamSetting ram = ReadImgdInstanceRam(confPath);
+    gImgdAtlasSize = ram.ramMb >= 8192 ? 4096 : 2048;
+    static KmmLiveReloadStartup liveReloadStartup;
+    const bool hasStartupWriteTime = GetFileWriteTime(GetWrapperCfgPath(), &liveReloadStartup.wrapperWriteTime);
+    const bool settingsLoaded = LoadWrapperSettings(GetBrawlStarsLiveCfgPath(), true);
+    liveReloadStartup.hasLoadedWrapperWriteTime = settingsLoaded && hasStartupWriteTime;
+    if (!settingsLoaded) {
         UpdateDebugConsoleVisibility();
+        DebugPrint("=== Wrapper settings ===\n");
+        DebugPrint("Using default wrapper settings\n");
         ReloadCustomCursors();
     }
-    DebugPrint("Config: save from cfg editor to reload Brawl Stars cfg from BlueStacks user file\n");
-    DebugPrint("Initial debugConsole %d, MOBASkill compensation strength %.2f, edge threshold %.2f\n",
-        static_cast<int>(gDebugConsoleEnabled),
-        gMOBASkillMaxAimXBiasPercent,
-        gMOBASkillEdgeThresholdPercent);
+    DebugPrint("\n=== Image detection ===\n");
+    if (ram.ramMb) {
+        DebugPrint("IMGD startup: RAM=%u MB from %s, atlas=%ux%u (config: %s)\n",
+            ram.ramMb, ram.source.c_str(), gImgdAtlasSize, gImgdAtlasSize, confPath.c_str());
+    } else {
+        DebugPrint("IMGD startup: RAM unknown (%s), atlas=%ux%u (config: %s)\n",
+            ram.source.c_str(), gImgdAtlasSize, gImgdAtlasSize, confPath.c_str());
+    }
 
     // Signature for BlueStacks Matcher Prologue
     // BlueStacks 5.22.286.1003 (11.4.2026): Imgd_FindColorMarkerTriangle = VA 0x140406210 (RVA 0x406210).
@@ -4319,7 +4703,8 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
     if (targetFunc) {
         gHdPlayerModuleBase = hMod;
         ApplyImgdDetectThrottleSetting();
-        CreateThread(nullptr, 0, KmmLiveReloadThread, hMod, 0, nullptr);
+        ApplyImgdNajiaFullTextureCrcSetting();
+        DebugPrint("\n=== Hooks ===\n");
 
         MH_STATUS status = MH_Initialize();
         if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) {
@@ -4722,6 +5107,14 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
             LogHookError("MH_EnableHook", status);
         } else {
             DebugPrint("All hooks enabled\n");
+        }
+        DebugPrint("\n");
+        liveReloadStartup.module = hMod;
+        if (HANDLE worker = CreateThread(nullptr, 0, KmmLiveReloadThread, &liveReloadStartup, 0, nullptr)) {
+            CloseHandle(worker);
+        } else {
+            DebugPrint("=== Live reload ===\nKMM live reload thread failed to start (error %lu)\n\n",
+                GetLastError());
         }
     }
     return TRUE;

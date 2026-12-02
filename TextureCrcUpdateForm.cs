@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace BluestacksCfgEditor;
+namespace BrawlStacksEditor;
 
 internal sealed class TextureCrcUpdateForm : Form
 {
@@ -860,32 +860,7 @@ internal sealed class TextureCrcUpdateForm : Form
                     continue;
                 }
 
-                string feet2Crc = GetExistingImageTextureCrc(scheme, "Feet2") ?? "0x7D021CAA";
-                string feetCrc = GetExistingImageTextureCrc(scheme, "Feet") ?? "0xF5BBA9CA";
-                TextureCoordinate feet2Coord = GetExistingImageTextureCoord(scheme, "Feet2") ?? DefaultBrawlStarsTextureCoordinate();
-                TextureCoordinate feetCoord = GetExistingImageTextureCoord(scheme, "Feet") ?? DefaultBrawlStarsTextureCoordinate();
-                if (string.Equals(imageId, "Feet2", StringComparison.Ordinal))
-                {
-                    feet2Crc = textureCrc;
-                    if (textureCoordinate is not null)
-                    {
-                        feet2Coord = textureCoordinate;
-                    }
-                }
-                else if (string.Equals(imageId, "Feet", StringComparison.Ordinal))
-                {
-                    feetCrc = textureCrc;
-                    if (textureCoordinate is not null)
-                    {
-                        feetCoord = textureCoordinate;
-                    }
-                }
-                else
-                {
-                    throw new InvalidDataException($"Unsupported TextureCRC image id: {imageId}");
-                }
-
-                scheme["Images"] = CreateBrawlStarsImagesArray(feet2Crc, feetCrc, feet2Coord, feetCoord);
+                UpdateSchemeImage(scheme, imageId, textureCrc, textureCoordinate);
                 changed++;
             }
         }
@@ -905,65 +880,45 @@ internal sealed class TextureCrcUpdateForm : Form
                string.Equals(name, "Smart", StringComparison.Ordinal);
     }
 
-    private static string? GetExistingImageTextureCrc(JsonObject scheme, string imageId)
+    private static void UpdateSchemeImage(
+        JsonObject scheme, string imageId, string textureCrc, TextureCoordinate? textureCoordinate)
     {
+        if (scheme["Images"] is null)
+        {
+            scheme["Images"] = new JsonArray();
+        }
         if (scheme["Images"] is not JsonArray images)
         {
-            return null;
+            throw new InvalidDataException("The scheme's Images property must be an array.");
         }
 
-        foreach (JsonNode? imageNode in images)
+        bool found = false;
+        foreach (JsonObject image in images.OfType<JsonObject>())
         {
-            if (imageNode is JsonObject image &&
-                string.Equals(image["ImageId"]?.GetValue<string?>(), imageId, StringComparison.Ordinal))
-            {
-                return image["TextureCRC"]?.GetValue<string?>();
-            }
-        }
-
-        return null;
-    }
-
-    private static TextureCoordinate? GetExistingImageTextureCoord(JsonObject scheme, string imageId)
-    {
-        if (scheme["Images"] is not JsonArray images)
-        {
-            return null;
-        }
-
-        foreach (JsonNode? imageNode in images)
-        {
-            if (imageNode is not JsonObject image ||
-                !string.Equals(image["ImageId"]?.GetValue<string?>(), imageId, StringComparison.Ordinal) ||
-                image["TextureCoord"] is not JsonArray coord ||
-                coord.Count < 2)
+            if (image["ImageId"] is not JsonValue id ||
+                !id.TryGetValue(out string? existingId) ||
+                !string.Equals(existingId, imageId, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            double? u = coord[0]?.GetValue<double?>();
-            double? v = coord[1]?.GetValue<double?>();
-            if (u is not null && v is not null)
+            image["TextureCRC"] = textureCrc;
+            if (textureCoordinate is not null)
             {
-                return new TextureCoordinate(u.Value, v.Value);
+                image["TextureCoord"] = new JsonArray(textureCoordinate.U, textureCoordinate.V);
             }
+            found = true;
         }
 
-        return null;
+        if (!found)
+        {
+            images.Add(CreateBrawlStarsImage(
+                imageId, textureCrc, textureCoordinate ?? DefaultBrawlStarsTextureCoordinate()));
+        }
     }
 
     private static TextureCoordinate DefaultBrawlStarsTextureCoordinate() =>
         new(0.6453857422, 0.5466308594);
-
-    private static JsonArray CreateBrawlStarsImagesArray(
-        string feet2Crc,
-        string feetCrc,
-        TextureCoordinate feet2Coord,
-        TextureCoordinate feetCoord) =>
-    [
-        CreateBrawlStarsImage("Feet2", feet2Crc, feet2Coord),
-        CreateBrawlStarsImage("Feet", feetCrc, feetCoord),
-    ];
 
     private static JsonObject CreateBrawlStarsImage(string imageId, string textureCrc, TextureCoordinate textureCoordinate) =>
         new()

@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Win32;
 
-namespace BluestacksCfgEditor;
+namespace BrawlStacksEditor;
 
 internal static class ConfigService
 {

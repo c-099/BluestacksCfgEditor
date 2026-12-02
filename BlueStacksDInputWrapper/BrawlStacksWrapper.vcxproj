@@ -23,7 +23,7 @@
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{216e40ab-e2d6-4248-8935-726c13ec222b}</ProjectGuid>
-    <RootNamespace>bluestacksd8inputwrapper</RootNamespace>
+    <RootNamespace>BrawlStacksWrapper</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />

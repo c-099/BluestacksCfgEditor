@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Encodings.Web;
 
-namespace BluestacksCfgEditor;
+namespace BrawlStacksEditor;
 
 internal enum FieldKind
 {
@@ -138,9 +138,12 @@ internal static class ConfigDefinitions
         new("gImgdMatchDebugOutputEnabled", 1.0),
         new("gImgdColorSlotFallbackEnabled", 1.0),
         new("gImgdColorMatchIgnoreAlpha", 1.0),
+        new("gImgdNonzeroAlphaRgbTolerance", 0.0),
         new("gDpadFullDeflectionEnabled", 1.0),
         new("gImgdMinTextureSize", 4.0),
         new("gImgdDetectThrottleMs", 200.0),
+        new("gImgdNajiaFullTextureCrcEnabled", 1.0),
+        new("gImgdNajiaPredictionMs", 25.0),
     ];
 
     internal static readonly IReadOnlyList<string> ObsoleteWrapperSettings =
@@ -216,6 +219,9 @@ internal static class ConfigDefinitions
 
     internal static readonly IReadOnlyList<WrapperStringSettingDefinition> WrapperStringSettings =
     [
+        new("gImgdCustomTextureResolutions", "430x766"),
+        new("gImgdNonzeroAlphaRgb", ""),
+        new("gImgdNonzeroAlphaAlternateRgb", ""),
         new("gCustomCursorMousePath", ""),
         new("gCustomCursorMobaPath", ""),
         new("gCustomCursorMobaRightPath", ""),

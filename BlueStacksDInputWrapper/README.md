@@ -1,14 +1,14 @@
-# BlueStacks DInput8 Wrapper
+# BrawlStacks Wrapper
 
 This folder contains the native `dinput8.dll` wrapper used by
-`BluestacksCfgEditor`.
+`BrawlStacks Editor`.
 
 The wrapper is installed into the BlueStacks application folder as
 `dinput8.dll`. At runtime it forwards normal DirectInput calls to the system
 `dinput8.dll`, then hooks selected `HD-Player.exe` functions to apply the Brawl
 Stars input fixes controlled by the editor.
 
-## Relationship to BluestacksCfgEditor
+## Relationship to BrawlStacks Editor
 
 - The editor writes wrapper settings to
   `<BlueStacks data root>\Engine\UserData\dinput8-config.json`.
@@ -23,6 +23,23 @@ Stars input fixes controlled by the editor.
 - The editor release bundles a built `dinput8.dll` plus `install-wrapper.bat`
   and `uninstall-wrapper.bat` for managing it in the BlueStacks application
   folder.
+
+## Najia detection
+
+**Enable Najia detection without texture dumps** is on by default in the
+editor's **Wrapper Settings**. On the verified HD-Player build
+(5.22.286.1003), it enables full CRCs for matching textures while
+`bst.image_dump_pkg` can stay blank. Turning the setting
+off restores BlueStacks' original CRC behavior for new uploads. Restart the
+BlueStacks instance if the textures were already loaded before the change.
+
+**Custom image matching resolutions** starts with Najia's `430x766` texture.
+Enter comma-separated width and height pairs, or clear the field to use
+only the automatic atlas size. The wrapper reads the running instance's
+configured RAM at startup and tracks `4096x4096` at 8192 MB or more and
+`2048x2048` below that. If the launch omits an instance name and only one
+instance is configured, the wrapper uses that instance's RAM. Otherwise it
+falls back to the default RAM setting, or `2048x2048` when RAM is unknown.
 
 ## Fixed Color Matcher
 
@@ -39,6 +56,12 @@ Credit for the original color-matcher fix, and for the idea to apply it through
 a `dinput8.dll` wrapper, goes to Discord user `emilian2470`.
 
 ## IMGD Match Debug Output
+
+`gImgdNajiaPredictionMs` controls the lead applied to the tracked Najia smoke
+origin at each detection update. It defaults to 25 ms and accepts 0–100 ms.
+Set it to 0 to use the raw screen position. The wrapper interpolates between
+successive detected screen positions, estimates velocity, and limits the
+correction to two screen percentage points per update.
 
 With the `gImgdMatchDebugOutputEnabled` wrapper setting enabled (default on),
 every successful image match prints to the wrapper debug console.
@@ -80,6 +103,16 @@ Two related wrapper settings:
 - `gImgdColorMatchIgnoreAlpha` (default on) — the matcher compares only RGB and
   ignores the alpha byte of both the cfg `MatchColor` and the vertex color, so
   pulsing/animated tints keep matching.
+- `gImgdNonzeroAlphaRgb` accepts an RGB value such as `"0x80B3FF"`.
+  For that RGB, color matching accepts vertex alpha values from 1 to 255
+  when Ignore Alpha is off, or 0 to 255 when it is on.
+  A blank value disables the override.
+- `gImgdNonzeroAlphaRgbTolerance` sets the maximum absolute difference per
+  RGB channel for the configured override color. It defaults to 0.
+- **Alternate marker colors (RGB)** (`gImgdNonzeroAlphaAlternateRgb`) accepts
+  comma-separated exact RGB values for the same marker, such as
+  `0x66C0FF, 0x94C8FF`. Each follows the primary marker's alpha rule. Clear the
+  field to remove all alternates.
 
 ## Image Detection Throttle
 
@@ -247,7 +280,7 @@ Build the wrapper from this folder with Visual Studio/MSBuild:
 
 ```powershell
 & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\amd64\MSBuild.exe" `
-  ".\BlueStacksDInputWrapper.vcxproj" `
+  ".\BrawlStacksWrapper.vcxproj" `
   /p:Configuration=Release `
   /p:Platform=x64 `
   /m
@@ -259,7 +292,7 @@ The output DLL is:
 BlueStacksDInputWrapper\x64\Release\dinput8.dll
 ```
 
-`BluestacksCfgEditor.csproj` copies that DLL into the editor output and publish
+`BrawlStacksEditor.csproj` copies that DLL into the editor output and publish
 folders when it exists.
 
 ## Dependencies
