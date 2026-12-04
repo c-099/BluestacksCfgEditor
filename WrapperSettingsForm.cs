@@ -7,12 +7,31 @@ internal sealed class WrapperSettingsForm : Form
 {
     private const string CustomTextureResolutionsKey = "gImgdCustomTextureResolutions";
     private const string NajiaPredictionKey = "gImgdNajiaPredictionMs";
+    private const string CustomCursorEnabledKey = "gCustomCursorEnabled";
 
     private readonly Dictionary<string, CheckBox> _toggles = new(StringComparer.Ordinal)
     {
-        ["gImgdNajiaFullTextureCrcEnabled"] = new()
+        ["gDebugConsoleEnabled"] = new()
         {
-            Text = "Enable Najia detection without texture dumps",
+            Text = "Enable debug console",
+            Appearance = Appearance.Button,
+            AutoSize = true,
+        },
+        ["gMOBASkillDebugOutputEnabled"] = new()
+        {
+            Text = "Enable MOBA skill debug output",
+            Appearance = Appearance.Button,
+            AutoSize = true,
+        },
+        ["gImgdMatchDebugOutputEnabled"] = new()
+        {
+            Text = "Enable image matching debug output",
+            Appearance = Appearance.Button,
+            AutoSize = true,
+        },
+        [CustomCursorEnabledKey] = new()
+        {
+            Text = "Enable custom cursors",
             AutoSize = true,
         },
         ["gSuppressEmulatorMouseWheel"] = new()
@@ -69,12 +88,10 @@ internal sealed class WrapperSettingsForm : Form
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
-        foreach (CheckBox toggle in _toggles.Values)
+        foreach ((string name, CheckBox toggle) in _toggles)
         {
-            int row = fields.RowCount++;
-            fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            fields.Controls.Add(toggle, 0, row);
-            fields.SetColumnSpan(toggle, 2);
+            if (name != CustomCursorEnabledKey)
+                AddToggle(fields, toggle);
         }
 
         AddEditor(fields, NajiaPredictionKey, label: "Najia color-match prediction lead (ms)");
@@ -96,17 +113,12 @@ internal sealed class WrapperSettingsForm : Form
             AddEditor(fields, definition.Name);
         }
 
+        AddEditor(fields, CustomTextureResolutionsKey, label: "Custom image matching resolutions");
+        AddToggle(fields, _toggles[CustomCursorEnabledKey]);
         foreach (WrapperStringSettingDefinition definition in ConfigDefinitions.WrapperStringSettings)
         {
-            AddEditor(
-                fields,
-                definition.Name,
-                browseForCursorFile: definition.Name.Contains("Cursor", StringComparison.Ordinal),
-                label: definition.Name switch
-                {
-                    CustomTextureResolutionsKey => "Custom image matching resolutions",
-                    _ => null,
-                });
+            if (definition.Name != CustomTextureResolutionsKey)
+                AddEditor(fields, definition.Name, browseForCursorFile: true);
         }
 
         Panel scrollPanel = new()
@@ -153,6 +165,14 @@ internal sealed class WrapperSettingsForm : Form
 
         AcceptButton = applyButton;
         CancelButton = cancelButton;
+    }
+
+    private static void AddToggle(TableLayoutPanel fields, CheckBox toggle)
+    {
+        int row = fields.RowCount++;
+        fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        fields.Controls.Add(toggle, 0, row);
+        fields.SetColumnSpan(toggle, 2);
     }
 
     private void AddEditor(TableLayoutPanel fields, string name, bool browseForCursorFile = false, string? label = null)

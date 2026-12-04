@@ -126,14 +126,13 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup) {
     double leftEdge = gMOBASkillLeftEdgeXPercent;
     double rightEdge = gMOBASkillRightEdgeXPercent;
     double debugConsoleEnabled = gDebugConsoleEnabled ? 1.0 : 0.0;
-    double suppressEmulatorMouseWheel = 0.0;
+    double suppressEmulatorMouseWheel = 1.0;
     double customCursorEnabled = gCustomCursorEnabled ? 1.0 : 0.0;
     double imageMarkerProbeEnabled = gImageMarkerProbeEnabled ? 1.0 : 0.0;
     double mobaSkillDebugOutputEnabled = gMOBASkillDebugOutputEnabled ? 1.0 : 0.0;
     double imgdMatchDebugOutputEnabled = gImgdMatchDebugOutputEnabled ? 1.0 : 0.0;
     double imgdDetectThrottleMs = static_cast<double>(gImgdDetectThrottleMs);
-    double imgdNajiaFullTextureCrcEnabled = 1.0;
-    double imgdNajiaPredictionMs = 200.0;
+    double imgdNajiaPredictionMs = kDefaultImgdNajiaPredictionMs;
     std::string imgdCustomTextureResolutions = kDefaultImgdCustomTextureResolutions;
     uint32_t imageMarkerProbeColor = gImageMarkerProbeColor;
     std::string customCursorMousePath = gCustomCursorMousePath;
@@ -171,7 +170,6 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup) {
     foundAny |= ExtractJsonNumber(json, "gMOBASkillDebugOutputEnabled", &mobaSkillDebugOutputEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdMatchDebugOutputEnabled", &imgdMatchDebugOutputEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdDetectThrottleMs", &imgdDetectThrottleMs);
-    foundAny |= ExtractJsonNumber(json, "gImgdNajiaFullTextureCrcEnabled", &imgdNajiaFullTextureCrcEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdNajiaPredictionMs", &imgdNajiaPredictionMs);
     foundAny |= ExtractJsonString(json, "gImgdCustomTextureResolutions", &imgdCustomTextureResolutions);
     foundAny |= ExtractJsonUInt32(json, "gImageMarkerProbeColor", &imageMarkerProbeColor);
@@ -226,12 +224,10 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup) {
     gImgdDetectThrottleMs = static_cast<int>(
         ClampDouble(imgdDetectThrottleMs, 0.0, static_cast<double>(kImgdDetectThrottleMaxMs)));
     ApplyImgdDetectThrottleSetting();
-    gImgdNajiaFullTextureCrcEnabled = imgdNajiaFullTextureCrcEnabled != 0.0;
     gImgdNajiaPredictionMs.store(std::isfinite(imgdNajiaPredictionMs)
-        ? static_cast<int>(std::clamp(imgdNajiaPredictionMs, 0.0, 200.0)) : 200,
+        ? static_cast<int>(std::clamp(imgdNajiaPredictionMs, 0.0, 200.0)) : kDefaultImgdNajiaPredictionMs,
         std::memory_order_relaxed);
     SetImgdCustomTextureResolutions(imgdCustomTextureResolutions);
-    ApplyImgdNajiaFullTextureCrcSetting();
     bool previousImageMarkerProbeEnabled = gImageMarkerProbeEnabled;
     uint32_t previousImageMarkerProbeColor = gImageMarkerProbeColor;
     gImageMarkerProbeEnabled = imageMarkerProbeEnabled != 0.0;

@@ -392,8 +392,7 @@ void ApplyImgdNajiaFullTextureCrcSetting() {
     }
 
     uint8_t* branch = gate + branchOffset;
-    const uint8_t desired = gImgdNajiaFullTextureCrcEnabled ? unconditionalJump : conditionalJump;
-    if (*branch == desired) {
+    if (*branch == unconditionalJump) {
         return;
     }
 
@@ -404,11 +403,11 @@ void ApplyImgdNajiaFullTextureCrcSetting() {
     }
 
     // Both jumps use the same displacement, so only the opcode changes.
-    *reinterpret_cast<volatile uint8_t*>(branch) = desired;
+    *reinterpret_cast<volatile uint8_t*>(branch) = unconditionalJump;
     FlushInstructionCache(GetCurrentProcess(), branch, 1);
     DWORD previousProtect = 0;
     if (!VirtualProtect(branch, 1, oldProtect, &previousProtect)) {
         DebugPrint("Najia full texture CRC: failed to restore page protection (error %lu)\n", GetLastError());
     }
-    DebugPrint("Najia full texture CRC %s\n", gImgdNajiaFullTextureCrcEnabled ? "enabled" : "disabled");
+    DebugPrint("Najia full texture CRC enabled\n");
 }

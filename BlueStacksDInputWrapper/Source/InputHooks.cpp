@@ -305,7 +305,7 @@ MOBASkillNorthRotationRamp gMOBASkillNorthRotationRamp;
 double gMOBASkillSouthCorrectionDegrees = kMOBASkillDefaultSouthCorrectionDegrees;
 
 double gMOBASkillEdgeThresholdPercent = 35.0;
-double gMOBASkillMaxAimXBiasPercent = 1.5;
+double gMOBASkillMaxAimXBiasPercent = 1.2;
 
 double gMOBASkillEdgeRotationStrength = kMOBASkillDefaultEdgeRotationStrength;
 
@@ -313,9 +313,9 @@ double gMOBASkillEdgeRotationReferenceLength = kMOBASkillDefaultEdgeRotationRefe
 
 double gMOBASkillEdgeNearNorthRotationDegrees = kMOBASkillDefaultEdgeNearNorthRotationDegrees;
 DWORD gMOBASkillLastDebugPrintTick = 0;
-double gMOBASkillLeftEdgeXPercent = 11.2;
-double gMOBASkillRightEdgeXPercent = 88.8;
-bool gMOBASkillDebugOutputEnabled = true;
+double gMOBASkillLeftEdgeXPercent = 11.8;
+double gMOBASkillRightEdgeXPercent = 88.2;
+bool gMOBASkillDebugOutputEnabled = false;
 
 double SmoothStep(double start, double end, double x)
 {

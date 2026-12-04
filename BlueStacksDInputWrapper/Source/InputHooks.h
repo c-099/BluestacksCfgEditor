@@ -14,7 +14,7 @@ inline constexpr uintptr_t kImapBindingsHeldRva = 0x465930;
 
 inline constexpr uintptr_t kInputMapperStatePtrRva = 0x1F6BA68;
 
-inline constexpr ULONGLONG kDefaultMOBASkillRechargeDelayMs = 100;
+inline constexpr ULONGLONG kDefaultMOBASkillRechargeDelayMs = 80;
 
 using MOBASkillKeyEventFn = int (*)(void*, unsigned int, unsigned int);
 
@@ -45,28 +45,28 @@ using DpadKeyEventFn = char (*)(void*, unsigned int, unsigned int);
 
 using DpadDestroyFn = void* (*)(void*, unsigned char);
 
-inline constexpr double kMOBASkillDefaultNorthXReachScale = 1.46;
+inline constexpr double kMOBASkillDefaultNorthXReachScale = 1.0;
 
-inline constexpr double kMOBASkillDefaultNorthYReachScale = 1.55;
+inline constexpr double kMOBASkillDefaultNorthYReachScale = 1.0;
 
-inline constexpr double kMOBASkillDefaultSouthXReachScale = 1.46;
+inline constexpr double kMOBASkillDefaultSouthXReachScale = 1.35;
 
-inline constexpr double kMOBASkillDefaultSouthYReachScale = 1.674;
+inline constexpr double kMOBASkillDefaultSouthYReachScale = 1.5;
 
-inline constexpr double kMOBASkillDefaultNorthDiagonalCorrectionDegrees = 2.0;
+inline constexpr double kMOBASkillDefaultNorthDiagonalCorrectionDegrees = 1.2;
 
 struct MOBASkillNorthRotationRamp {
-    double startAngle = 0.0;
+    double startAngle = 10.0;
     double endAngle = 90.0;
 };
 
-inline constexpr double kMOBASkillDefaultSouthCorrectionDegrees = 4.0;
+inline constexpr double kMOBASkillDefaultSouthCorrectionDegrees = 7.0;
 
-inline constexpr double kMOBASkillDefaultEdgeRotationStrength = 0.5;
+inline constexpr double kMOBASkillDefaultEdgeRotationStrength = 0.0;
 
-inline constexpr double kMOBASkillDefaultEdgeRotationReferenceLength = 12.0;
+inline constexpr double kMOBASkillDefaultEdgeRotationReferenceLength = 10.0;
 
-inline constexpr double kMOBASkillDefaultEdgeNearNorthRotationDegrees = 0.5;
+inline constexpr double kMOBASkillDefaultEdgeNearNorthRotationDegrees = 3.5;
 
 extern MOBASkillComputeAimCoordsFn pOriginalMOBASkillComputeAimCoords;
 

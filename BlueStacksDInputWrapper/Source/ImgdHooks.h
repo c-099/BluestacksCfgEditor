@@ -30,6 +30,7 @@ typedef void*(__fastcall* ImgdGetVertexAttribStateFn)(void* detectCtx, int index
 inline constexpr uintptr_t kImgdMatchDescriptorCallSiteRva = 0x40DB5D;
 
 inline constexpr char kDefaultImgdCustomTextureResolutions[] = "430x766";
+inline constexpr int kDefaultImgdNajiaPredictionMs = 80;
 
 typedef int64_t(__fastcall* ImgdOnTexImage2DFn)(
     uint64_t texture,
@@ -97,7 +98,6 @@ uint8_t CustomMatcher(ImgdState* state, int mode, short* outIdx, int p4, uint32_
 
 extern bool gImgdMatchDebugOutputEnabled;
 extern int gImgdDetectThrottleMs;
-extern bool gImgdNajiaFullTextureCrcEnabled;
 
 extern bool gImageMarkerProbeEnabled;
 extern uint32_t gImageMarkerProbeColor;

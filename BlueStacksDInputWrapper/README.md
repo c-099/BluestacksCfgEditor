@@ -19,7 +19,7 @@ between subsystems. The implementation and storage live in the `.cpp` files.
 | --- | --- |
 | DLL forwarding and hook registration | `DirectInputProxy.cpp`, `HookStartup.cpp` |
 | Input and aim | `InputHooks.cpp`, `InputHooks.h` |
-| Image matching, diagnostics, and prediction | `ImgdColorMatcher.cpp`, `ImgdTextures.cpp`, `ImgdDiagnostics.cpp`, `ImgdHooks.h` |
+| Image matching and diagnostics | `ImgdColorMatcher.cpp`, `ImgdTextures.cpp`, `ImgdDiagnostics.cpp`, `ImgdHooks.h` |
 | Wrapper settings and scheme reload | `WrapperSettings.cpp`, `ConfigFiles.cpp`, `KmmLiveReload.cpp`, `Configuration.h` |
 | Cursors, runtime, and host utilities | `WrapperRuntime.cpp`, `WrapperRuntime.h`, `WrapperPlatform.h` |
 
@@ -41,12 +41,8 @@ between subsystems. The implementation and storage live in the `.cpp` files.
 
 ## Najia detection
 
-**Enable Najia detection without texture dumps** is on by default in the
-editor's **Wrapper Settings**. On the verified HD-Player build
-(5.22.291.1008), it enables full CRCs for matching textures while
-`bst.image_dump_pkg` can stay blank. Turning the setting
-off restores BlueStacks' original CRC behavior for new uploads. Restart the
-BlueStacks instance if the textures were already loaded before the change.
+The wrapper enables full CRCs for Najia texture matching at startup on the
+verified HD-Player build (5.22.291.1008). `bst.image_dump_pkg` can stay blank.
 
 **Custom image matching resolutions** starts with Najia's `430x766` texture.
 Enter comma-separated width and height pairs, or clear the field to use
@@ -74,7 +70,7 @@ a `dinput8.dll` wrapper, goes to Discord user `emilian2470`.
 
 HD-Player writes the projected screen position immediately before recording the match. The wrapper applies prediction at that point for color matches with the local Najia marker.
 `gImgdNajiaPredictionMs` controls the color-match prediction lead applied to the tracked Najia smoke
-origin at each detection update. It defaults to 200 ms and accepts 0–200 ms.
+origin at each detection update. It defaults to 80 ms and accepts 0–200 ms.
 Set it to 0 to use the raw screen position. The wrapper interpolates between
 successive detected screen positions, estimates velocity, and limits the
 correction to four screen percentage points per update.
@@ -92,19 +88,12 @@ Color marker matching:
 
 ## Image Detection Throttle
 
-BlueStacks re-arms its image detection pass every 200 ms inside
-`imgdOnFrameEnd` (`cmp rcx, 30D40h`, 200000 us). The wrapper setting
-`gImgdDetectThrottleMs` (default `200`) rewrites that immediate at startup and
-whenever the wrapper settings reload:
+BlueStacks re-arms its image detection pass every 200 ms. The wrapper
+rewrites that immediately at startup and whenever the wrapper settings reload.
 
 - lower values (for example `50`) check images more often;
 - `0` runs the pass on every frame where detection is pending;
 - higher values reduce detection frequency.
-
-The wrapper locates the compare through the `imgdOnFrameEnd` prologue, with the
-verified RVA `0x40F984` as a fallback. If the instruction cannot be located, the
-BlueStacks default is left untouched and the wrapper logs it to the debug
-console. Values are clamped to `0`-`10000` ms.
 
 ## D-pad Keyboard Priority
 
@@ -124,15 +113,13 @@ native stick travel for all turns, clear
 ## MOBA Skill Aim Compensation
 
 BlueStacks computes MOBA skill aim through `ImapMOBASkillComputeAimCoords`. The
-wrapper hooks it, lets the original math run, then adjusts the aim endpoint: directional reach, north diagonal rotation, short-aim extension, and horizontal
-edge bias.
+wrapper hooks it, lets the original math run, then adjusts the aim endpoint: directional reach, north diagonal rotation, short-aim extension, and horizontal edge bias.
 
 ### Space charge and right-click aim
 
 In the config editor, set the attack `MOBASkill` control's `KeyActivate` to
-`MouseRButton` and `KeyActivate_alt1` to `Space`. Clear the `Key` field on the
-separate Space Tap in the same scheme so both buttons share one skill touch. This binding
-pair enables the behavior on HD-Player 5.22.291.1008.
+`MouseRButton` and `KeyActivate_alt1` to `Space`. This binding pair enables 
+the behavior on HD-Player 5.22.291.1008.
 
 Hold Space to charge at the center of the virtual stick. Let go of Space to
 fire from center. During a charge, hold right-click to aim the same touch and release

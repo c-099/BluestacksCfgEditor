@@ -7,11 +7,10 @@ BlueStacksApplyCursorFn pOriginalBlueStacksApplyCursor = nullptr;
 SetCursorFn pOriginalSetCursor = nullptr;
 
 bool gImgdMatchDebugOutputEnabled = false;
-int gImgdDetectThrottleMs = 50;
-bool gImgdNajiaFullTextureCrcEnabled = true;
+int gImgdDetectThrottleMs = 25;
 HMODULE gHdPlayerModuleBase = nullptr;
-bool gDebugConsoleEnabled = true;
-std::atomic<bool> gSuppressEmulatorMouseWheel = false;
+bool gDebugConsoleEnabled = false;
+std::atomic<bool> gSuppressEmulatorMouseWheel = true;
 
 BlueStacksMouseInputFn pOriginalBlueStacksMouseInput = nullptr;
 
@@ -28,7 +27,7 @@ bool gHookResolutionErrorShown = false;
 bool gCustomCursorEnabled = true;
 bool gImageMarkerProbeEnabled = false;
 uint32_t gImageMarkerProbeColor = 0x48E03400;
-std::string gCustomCursorMousePath = R"(D:\Downloads\xhairs\ninenines\thickgreenblackoutline.ani)";
+std::string gCustomCursorMousePath;
 std::string gCustomCursorMobaPath = R"(D:\Downloads\xhairs\ninenines\thickgreenblackoutline.ani)";
 std::string gCustomCursorMobaRightPath = R"(D:\Downloads\xhairs\ninenines\thickgreenblackoutline_ONon.ani)";
 std::string gCustomCursorBlankPath;

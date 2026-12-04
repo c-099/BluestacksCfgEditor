@@ -45,7 +45,7 @@ bool ReadImgdDescriptorMatchInfo(const void* descriptor, ImgdDescriptorMatchInfo
 
 StdUnorderedMapFindOrAddFn pOriginalStdUnorderedMapFindOrAdd = nullptr;
 
-std::atomic<int> gImgdNajiaPredictionMs{200};
+std::atomic<int> gImgdNajiaPredictionMs{kDefaultImgdNajiaPredictionMs};
 
 // Work in the same screen percentages that the (Najia) origin expression
 // consumes. TextureCoord is an atlas coordinate and stays untouched.
@@ -136,11 +136,13 @@ int64_t __fastcall CustomStdUnorderedMapFindOrAdd(void* map, int64_t scratch, vo
                         std::isfinite(screen[0]) && std::isfinite(screen[1])) {
                         sprintf_s(position, "(%.6f,%.6f)", screen[0], screen[1]);
                     }
+                    const auto tick = GetTickCount64();
                     if (info.detectColor) {
-                        DebugPrint("IMGD imageId=%s matchColor=0x%08X screen=%s\n",
-                            imageId, info.matchColor, position);
+                        DebugPrint("IMGD imageId=%s matchColor=0x%08X screen=%s tickMs=%llu\n",
+                            imageId, info.matchColor, position, tick);
                     } else {
-                        DebugPrint("IMGD imageId=%s texture match screen=%s\n", imageId, position);
+                        DebugPrint("IMGD imageId=%s texture match screen=%s tickMs=%llu\n",
+                            imageId, position, tick);
                     }
                 }
             } __except (EXCEPTION_EXECUTE_HANDLER) {
