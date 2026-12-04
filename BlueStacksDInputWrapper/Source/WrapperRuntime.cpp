@@ -7,7 +7,6 @@ BlueStacksApplyCursorFn pOriginalBlueStacksApplyCursor = nullptr;
 SetCursorFn pOriginalSetCursor = nullptr;
 
 bool gImgdMatchDebugOutputEnabled = false;
-int gImgdMinTextureSize = 64;
 int gImgdDetectThrottleMs = 50;
 bool gImgdNajiaFullTextureCrcEnabled = true;
 HMODULE gHdPlayerModuleBase = nullptr;

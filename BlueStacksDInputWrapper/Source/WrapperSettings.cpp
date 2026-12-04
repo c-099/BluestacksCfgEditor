@@ -131,9 +131,6 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup) {
     double imageMarkerProbeEnabled = gImageMarkerProbeEnabled ? 1.0 : 0.0;
     double mobaSkillDebugOutputEnabled = gMOBASkillDebugOutputEnabled ? 1.0 : 0.0;
     double imgdMatchDebugOutputEnabled = gImgdMatchDebugOutputEnabled ? 1.0 : 0.0;
-    double imgdColorSlotFallbackEnabled = gImgdColorSlotFallbackEnabled ? 1.0 : 0.0;
-    double imgdColorMatchIgnoreAlpha = gImgdColorMatchIgnoreAlpha ? 1.0 : 0.0;
-    double imgdMinTextureSize = static_cast<double>(gImgdMinTextureSize);
     double imgdDetectThrottleMs = static_cast<double>(gImgdDetectThrottleMs);
     double imgdNajiaFullTextureCrcEnabled = 1.0;
     double imgdNajiaPredictionMs = 200.0;
@@ -173,9 +170,6 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup) {
     foundAny |= ExtractJsonNumber(json, "gImageMarkerProbeEnabled", &imageMarkerProbeEnabled);
     foundAny |= ExtractJsonNumber(json, "gMOBASkillDebugOutputEnabled", &mobaSkillDebugOutputEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdMatchDebugOutputEnabled", &imgdMatchDebugOutputEnabled);
-    foundAny |= ExtractJsonNumber(json, "gImgdColorSlotFallbackEnabled", &imgdColorSlotFallbackEnabled);
-    foundAny |= ExtractJsonNumber(json, "gImgdColorMatchIgnoreAlpha", &imgdColorMatchIgnoreAlpha);
-    foundAny |= ExtractJsonNumber(json, "gImgdMinTextureSize", &imgdMinTextureSize);
     foundAny |= ExtractJsonNumber(json, "gImgdDetectThrottleMs", &imgdDetectThrottleMs);
     foundAny |= ExtractJsonNumber(json, "gImgdNajiaFullTextureCrcEnabled", &imgdNajiaFullTextureCrcEnabled);
     foundAny |= ExtractJsonNumber(json, "gImgdNajiaPredictionMs", &imgdNajiaPredictionMs);
@@ -229,9 +223,6 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup) {
     gCustomCursorEnabled = customCursorEnabled != 0.0;
     gMOBASkillDebugOutputEnabled = mobaSkillDebugOutputEnabled != 0.0;
     gImgdMatchDebugOutputEnabled = imgdMatchDebugOutputEnabled != 0.0;
-    gImgdColorSlotFallbackEnabled = imgdColorSlotFallbackEnabled != 0.0;
-    gImgdColorMatchIgnoreAlpha = imgdColorMatchIgnoreAlpha != 0.0;
-    gImgdMinTextureSize = static_cast<int>(ClampDouble(imgdMinTextureSize, 1.0, 64.0));
     gImgdDetectThrottleMs = static_cast<int>(
         ClampDouble(imgdDetectThrottleMs, 0.0, static_cast<double>(kImgdDetectThrottleMaxMs)));
     ApplyImgdDetectThrottleSetting();
@@ -286,13 +277,9 @@ bool LoadWrapperSettingsFromFile(const std::string& wrapperPath, bool startup) {
         gCustomCursorMobaRightPath.c_str(),
         gCustomCursorBlankPath.c_str());
     DebugPrint(
-        "Wrapper debug output: imgdMatch=%d aim=%d imgdMinTexture=%d (effective %d) colorSlotFallback=%d ignoreAlpha=%d imgdThrottle=%dms\n",
+        "Wrapper debug output: imgdMatch=%d aim=%d imgdThrottle=%dms\n",
         static_cast<int>(gImgdMatchDebugOutputEnabled),
         static_cast<int>(gMOBASkillDebugOutputEnabled),
-        gImgdMinTextureSize,
-        EffectiveImgdMinTextureSize(),
-        static_cast<int>(gImgdColorSlotFallbackEnabled),
-        static_cast<int>(gImgdColorMatchIgnoreAlpha),
         gImgdDetectThrottleMs);
     if (gImageMarkerProbeEnabled) {
         DebugPrint(

@@ -401,21 +401,7 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
             reinterpret_cast<void*>(&CustomImgdOnCompressedTexSubImage2D),
             reinterpret_cast<void**>(&pOriginalImgdOnCompressedTexSubImage2D));
 
-        // Capture the TextureCoord triangle for the vertex color diagnostics
-        // (section 3c).
-        std::vector<int> detectFromVertexDataSig = {
-            0x48, 0x89, 0x5C, 0x24, -1, 0x48, 0x89, 0x6C, 0x24, -1,
-            0x48, 0x89, 0x74, 0x24, -1, 0x57, 0x48, 0x83, 0xEC, 0x50,
-            0x80, 0x79
-        };
-        installPatternHook(
-            "imgdDetectFromVertexData",
-            detectFromVertexDataSig,
-            reinterpret_cast<void*>(&CustomImgdDetectFromVertexData),
-            reinterpret_cast<void**>(&pOriginalImgdDetectFromVertexData));
-
-        // Not hooked: called directly by the diagnostics to fetch the color
-        // attribute state (slot 3) of the active detect context.
+        // Used by the color matcher to fetch Najia's slot-2 stream.
         std::vector<int> getAttribStateSig = {
             0x89, 0x54, 0x24, -1, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48,
             0x8B, 0xD9, 0xE8

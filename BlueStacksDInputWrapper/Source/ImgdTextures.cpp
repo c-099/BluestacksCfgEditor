@@ -16,10 +16,6 @@
 // the 3rd argument (r8) and the return address is 0x14040DB5D. This fires for
 // both the TextureCRC path and the DetectColor path, unlike the matcher hook.
 
-int EffectiveImgdMinTextureSize() {
-    return gImgdMinTextureSize > 4 ? gImgdMinTextureSize : 4;
-}
-
 using ImgdTextureResolutions = std::vector<std::pair<unsigned int, unsigned int>>;
 std::atomic<std::shared_ptr<const ImgdTextureResolutions>> gImgdCustomTextureResolutions;
 unsigned int gImgdAtlasSize = 2048;

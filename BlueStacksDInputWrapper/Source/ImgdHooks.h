@@ -78,16 +78,6 @@ typedef void(__fastcall* ImgdOnCompressedTexSubImage2DFn)(
     int imageSize,
     char* data);
 
-typedef char(__fastcall* ImgdDetectFromVertexDataFn)(
-    void* state,
-    int64_t unused,
-    int drawMode,
-    float* textureCoord,
-    int16_t* outIndices,
-    unsigned int count,
-    int* outCount,
-    int baseVertex);
-
 typedef int64_t(__fastcall* StdUnorderedMapFindOrAddFn)(
     void* map,
     int64_t scratch,
@@ -101,11 +91,11 @@ struct ImgdRamSetting {
 };
 
 extern MatcherFn pOriginalMatcher;
+inline constexpr uint32_t kNajiaLocalMarkerRgba = 0x80B3FF4D;
 
 uint8_t CustomMatcher(ImgdState* state, int mode, short* outIdx, int p4, uint32_t mc);
 
 extern bool gImgdMatchDebugOutputEnabled;
-extern int gImgdMinTextureSize;
 extern int gImgdDetectThrottleMs;
 extern bool gImgdNajiaFullTextureCrcEnabled;
 
@@ -130,7 +120,6 @@ void LogImageMarkerProbeCall(
     uint32_t idxType,
     int stride);
 
-int EffectiveImgdMinTextureSize();
 extern unsigned int gImgdAtlasSize;
 extern ImgdOnTexImage2DFn pOriginalImgdOnTexImage2D;
 extern ImgdOnTexSubImage2DFn pOriginalImgdOnTexSubImage2D;
@@ -179,19 +168,7 @@ void __fastcall CustomImgdOnCompressedTexSubImage2D(
     int format,
     int imageSize,
     char* data);
-extern ImgdDetectFromVertexDataFn pOriginalImgdDetectFromVertexData;
 extern ImgdGetVertexAttribStateFn pImgdGetVertexAttribState;
-extern bool gImgdColorSlotFallbackEnabled;
-extern bool gImgdColorMatchIgnoreAlpha;
-char __fastcall CustomImgdDetectFromVertexData(
-    void* state,
-    int64_t unused,
-    int drawMode,
-    float* textureCoord,
-    int16_t* outIndices,
-    unsigned int count,
-    int* outCount,
-    int baseVertex);
 extern StdUnorderedMapFindOrAddFn pOriginalStdUnorderedMapFindOrAdd;
 extern std::atomic<int> gImgdNajiaPredictionMs;
 int64_t __fastcall CustomStdUnorderedMapFindOrAdd(void* map, int64_t scratch, void* descriptor);

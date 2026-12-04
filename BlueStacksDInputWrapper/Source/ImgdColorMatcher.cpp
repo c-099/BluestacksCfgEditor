@@ -7,8 +7,8 @@
 
 MatcherFn pOriginalMatcher = nullptr;
 
-// The triangle scan of HD-Player's Imgd color marker matcher, kept byte-for-
-// byte compatible with the working runtime behavior of the original patch.
+// The triangle scan of HD-Player's Imgd color marker matcher preserves the
+// stream positions and cursor behavior expected by the caller.
 uint8_t ScanImgdMarkerColorStream(
     ImgdState* scanState,
     int mode,
@@ -42,143 +42,85 @@ uint8_t ScanImgdMarkerColorStream(
         idxType = scanState->idxStruct->type;
     }
 
-    LogImageMarkerProbeCall(
-        callerReturnAddress,
-        scanState,
-        mode,
-        p4,
-        mc,
-        idxData,
-        idxType,
-        stride);
-    LogImageMarkerProbeScan(
-        callerReturnAddress,
-        scanState,
-        mode,
-        p4,
-        mc,
-        idxData,
-        idxType,
-        stride);
-
-    // mc is packed as 0xRRGGBBAA and compared against the first resolved
-    // vertex color in each candidate triangle.
-    uint8_t t0 = (mc >> 24) & 0xFF, t1 = (mc >> 16) & 0xFF;
-    uint8_t t2 = (mc >> 8) & 0xFF,  t3 = mc & 0xFF;
-    // mode 5 needs overlapping candidates, so it advances one index at a time.
-    // Other modes scan independent triangle triplets.
-    int step = (mode == 5) ? 1 : 3;
-    uint32_t endIdx = cursor;
-
-    while (endIdx + 2 < maxVerts) {
-        uint32_t v0, v1, v2;
-        if (!idxData) {
-            v0 = endIdx; v1 = endIdx + 1; v2 = endIdx + 2;
-        } else if (idxType == 0x1401) {
-            v0 = ((uint8_t*)idxData)[endIdx]; v1 = ((uint8_t*)idxData)[endIdx+1]; v2 = ((uint8_t*)idxData)[endIdx+2];
-        } else if (idxType == 0x1403) {
-            v0 = ((uint16_t*)idxData)[endIdx]; v1 = ((uint16_t*)idxData)[endIdx+1]; v2 = ((uint16_t*)idxData)[endIdx+2];
-        } else if (idxType == 0x1405) {
-            v0 = ((uint32_t*)idxData)[endIdx]; v1 = ((uint32_t*)idxData)[endIdx+1]; v2 = ((uint32_t*)idxData)[endIdx+2];
-        } else {
-            v0 = endIdx; v1 = endIdx + 1; v2 = endIdx + 2;
-        }
-
-        // This filter is part of the working patch behavior. The original
-        // Ghidra function did not show this check, but removing it broke the
-        // practical fix by allowing degenerate triangles to match.
-        if (v0 == v1 || v1 == v2 || v0 == v2) {
-            endIdx += step;
-            continue;
-        }
-
-        // Only v0's color is the marker key. outIdx below still returns the
-        // stream positions, not the resolved vertex ids, because the caller
-        // expects texture-coordinate/index positions.
-        uint8_t* cPtr = colorBuf + (v0 * stride);
-        const bool colorMatches = cPtr[0] == t0 && cPtr[1] == t1 && cPtr[2] == t2 &&
-            (gImgdColorMatchIgnoreAlpha || cPtr[3] == t3);
-        if (colorMatches) {
-            LogImageMarkerProbeMatch(
-                callerReturnAddress,
-                scanState,
-                mode,
-                p4,
-                mc,
-                idxData,
-                idxType,
-                stride,
-                endIdx,
-                v0,
-                v1,
-                v2,
-                cPtr);
-            outIdx[0] = endIdx; outIdx[1] = endIdx + 1; outIdx[2] = endIdx + 2;
-            // Advance past the matched triplet so repeated calls do not return
-            // the same marker forever.
-            scanState->cursor = endIdx + 3;
-            return 1;
-        }
-        endIdx += step;
+    const bool probe = gImageMarkerProbeEnabled && mc == gImageMarkerProbeColor;
+    if (probe) {
+        LogImageMarkerProbeCall(callerReturnAddress, scanState, mode, p4, mc, idxData, idxType, stride);
+        LogImageMarkerProbeScan(callerReturnAddress, scanState, mode, p4, mc, idxData, idxType, stride);
     }
-    return 0;
+
+    // RGBA bytes are little-endian in memory, while mc is 0xRRGGBBAA.
+    const uint32_t target = _byteswap_ulong(mc);
+    const uint32_t step = mode == 5 ? 1 : 3;
+    auto scan = [&](auto vertexAt) -> uint8_t {
+        for (uint32_t endIdx = cursor; endIdx + 2 < maxVerts; endIdx += step) {
+            const uint32_t v0 = vertexAt(endIdx);
+            const uint32_t v1 = vertexAt(endIdx + 1);
+            const uint32_t v2 = vertexAt(endIdx + 2);
+
+            // This filter is part of the working patch behavior. The original
+            // Ghidra function did not show this check, but removing it broke the
+            // practical fix by allowing degenerate triangles to match.
+            if (v0 == v1 || v1 == v2 || v0 == v2) {
+                continue;
+            }
+
+            // Test the first vertex before reading any other colors. outIdx returns the
+            // stream positions, not the resolved vertex ids, because the caller
+            // expects texture-coordinate/index positions.
+            uint8_t* cPtr = colorBuf + (v0 * stride);
+            uint32_t rgba;
+            memcpy(&rgba, cPtr, sizeof(rgba)); // The color stream may be unaligned.
+            if (rgba == target) {
+                // A mixed triangle is not a confirmed local Najia projectile.
+                if (mc == kNajiaLocalMarkerRgba &&
+                    (memcmp(colorBuf + (v1 * stride), cPtr, sizeof(rgba)) != 0 ||
+                     memcmp(colorBuf + (v2 * stride), cPtr, sizeof(rgba)) != 0)) continue;
+                if (probe) {
+                    LogImageMarkerProbeMatch(callerReturnAddress, scanState, mode, p4, mc,
+                        idxData, idxType, stride, endIdx, v0, v1, v2, cPtr);
+                }
+                outIdx[0] = endIdx; outIdx[1] = endIdx + 1; outIdx[2] = endIdx + 2;
+                // Advance past the matched triplet so repeated calls do not return
+                // the same marker forever.
+                scanState->cursor = endIdx + 3;
+                return 1;
+            }
+        }
+        return 0;
+    };
+
+    if (idxData) {
+        switch (idxType) {
+        case 0x1401: return scan([&](uint32_t i) { return static_cast<const uint8_t*>(idxData)[i]; });
+        case 0x1403: return scan([&](uint32_t i) { return static_cast<const uint16_t*>(idxData)[i]; });
+        case 0x1405: return scan([&](uint32_t i) { return static_cast<const uint32_t*>(idxData)[i]; });
+        }
+    }
+    return scan([](uint32_t i) { return i; });
 }
 
 // Replacement for HD-Player's Imgd color marker matcher.
 uint8_t CustomMatcherImpl(ImgdState* state, int mode, short* outIdx, int p4, uint32_t mc, void* callerReturnAddress) {
-    // Low-risk safety guards. Do not add the Ghidra-only flag/mode guards here
-    // without testing; those changed behavior in a way that broke detection.
+    // flag/mode guards here changed behavior in a way that broke detection.
     if (!state || !outIdx) return 0;
 
-    uint8_t result = ScanImgdMarkerColorStream(state, mode, p4, outIdx, mc, callerReturnAddress);
-    if (result) return result;
-
-    // Fallback: the marker color was not in attribute slot 3. The game's
-    // sprite batches carry per-vertex tint colors in a different slot (Brawl
-    // Stars uses slot 2 with a 24-byte interleaved layout), so retry the same
-    // triangle scan on the other color streams of the same draw call. States
-    // built here come from the engine's own cached-attribute path, and every
-    // state of this detect context shares this draw call's index stream and
-    // vertex count, so the returned positions stay valid for the caller.
-    if (!gImgdColorSlotFallbackEnabled || !pImgdGetVertexAttribState) return 0;
-    if (!state->idxStruct) return 0;
+    if (mc != kNajiaLocalMarkerRgba) {
+        return ScanImgdMarkerColorStream(state, mode, p4, outIdx, mc, callerReturnAddress);
+    }
+    if (!pImgdGetVertexAttribState || !state->idxStruct) return 0;
 
     void* detectCtx =
         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(state->idxStruct) - 8);
     if (!IsReadableRange(detectCtx, 0x58)) return 0;
 
-    for (int slot = 0; slot < 8; ++slot) {
-        if (slot == 3) continue;
+    auto* slot2 = static_cast<ImgdState*>(pImgdGetVertexAttribState(detectCtx, 2));
+    if (!slot2 || slot2 == state || !IsReadableRange(slot2, sizeof(*slot2))) return 0;
+    if (slot2->attribDisabled || !slot2->colorBuf ||
+        slot2->compCount != 4 || slot2->type != 0x1401 ||
+        slot2->maxVerts != state->maxVerts || slot2->stride < 4 || slot2->stride > 256 ||
+        !IsReadableRange(slot2->colorBuf, 4)) return 0;
 
-        void* altStatePtr = pImgdGetVertexAttribState(detectCtx, slot);
-        if (!altStatePtr || altStatePtr == reinterpret_cast<void*>(state)) continue;
-
-        ImgdState altState = {};
-        if (!IsReadableRange(altStatePtr, sizeof(ImgdState))) continue;
-        altState = *static_cast<ImgdState*>(altStatePtr);
-        if (altState.attribDisabled || !altState.colorBuf) continue;
-        if (altState.compCount != 4 || altState.type != 0x1401) continue;
-        if (altState.maxVerts != state->maxVerts) continue;
-        if (altState.stride < 4 || altState.stride > 256) continue;
-        if (!IsReadableRange(altState.colorBuf, 4)) continue;
-
-        uint8_t altResult = ScanImgdMarkerColorStream(
-            static_cast<ImgdState*>(altStatePtr),
-            mode,
-            p4,
-            outIdx,
-            mc,
-            callerReturnAddress);
-        if (altResult) {
-            DebugPrint(
-                "IMGD marker color 0x%08X found in attrib slot %d (slot 3 miss)\n",
-                mc,
-                slot);
-            return altResult;
-        }
-    }
-
-    return 0;
+    return ScanImgdMarkerColorStream(slot2, mode, p4, outIdx, mc, callerReturnAddress);
 }
 
 uint8_t CustomMatcher(ImgdState* state, int mode, short* outIdx, int p4, uint32_t mc) {

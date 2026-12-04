@@ -6,7 +6,7 @@ namespace BrawlStacksEditor;
 internal sealed class WrapperSettingsForm : Form
 {
     private const string CustomTextureResolutionsKey = "gImgdCustomTextureResolutions";
-    private const string NajiaCrcPredictionKey = "gImgdNajiaPredictionMs";
+    private const string NajiaPredictionKey = "gImgdNajiaPredictionMs";
 
     private readonly Dictionary<string, CheckBox> _toggles = new(StringComparer.Ordinal)
     {
@@ -77,10 +77,10 @@ internal sealed class WrapperSettingsForm : Form
             fields.SetColumnSpan(toggle, 2);
         }
 
-        AddEditor(fields, NajiaCrcPredictionKey, label: "Najia CRC-only prediction lead (ms)");
+        AddEditor(fields, NajiaPredictionKey, label: "Najia color-match prediction lead (ms)");
         Label predictionHelp = new()
         {
-            Text = "0 disables prediction. Maximum lead is 100 ms.",
+            Text = "0 disables prediction. Maximum lead is 200 ms.",
             AutoSize = true,
         };
         int predictionHelpRow = fields.RowCount++;
@@ -341,7 +341,7 @@ internal sealed class WrapperSettingsForm : Form
     }
 
     private static bool IsNajiaPredictionSetting(string name) =>
-        name == NajiaCrcPredictionKey;
+        name == NajiaPredictionKey;
 
     private void OpenTextureCrcUpdate()
     {

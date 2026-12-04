@@ -136,10 +136,7 @@ internal static class ConfigDefinitions
         new("gCustomCursorEnabled", 0.0),
         new("gMOBASkillDebugOutputEnabled", 1.0),
         new("gImgdMatchDebugOutputEnabled", 1.0),
-        new("gImgdColorSlotFallbackEnabled", 1.0),
-        new("gImgdColorMatchIgnoreAlpha", 1.0),
         new("gDpadFullDeflectionEnabled", 1.0),
-        new("gImgdMinTextureSize", 4.0),
         new("gImgdDetectThrottleMs", 200.0),
         new("gImgdNajiaFullTextureCrcEnabled", 1.0),
         new("gImgdNajiaPredictionMs", 200.0),
@@ -147,7 +144,12 @@ internal static class ConfigDefinitions
 
     internal static readonly IReadOnlyList<string> ObsoleteWrapperSettings =
     [
+        "gImgdMatchMapHookEnabled",
         "gImgdNajiaColorPredictionMs",
+        "gImgdNajiaTrackingEnabled",
+        "gImgdColorMatchIgnoreAlpha",
+        "gImgdColorSlotFallbackEnabled",
+        "gImgdMinTextureSize",
         "gImgdNonzeroAlphaRgb",
         "gImgdNonzeroAlphaAlternateRgb",
         "gImgdNonzeroAlphaRgbTolerance",

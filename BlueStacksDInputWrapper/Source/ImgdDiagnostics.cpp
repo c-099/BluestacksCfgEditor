@@ -1,488 +1,8 @@
 #include "ImgdHooks.h"
 #include "WrapperRuntime.h"
 
-// ========================================================================
-// 3c. IMGD MATCH VERTEX COLOR DIAGNOSTICS
-// ========================================================================
-// The visible color of a tracked image is produced while the game draws it: a
-// mostly-white texture sprite is tinted by the draw call's vertex colors, and
-// that tint stream is what BlueStacks' color detection searches (hardcoded
-// vertex attrib slot 3 in imgdImageDetect). The cfg MatchColor is only the
-// stored value, so to learn the color that color detection would actually
-// find for a matched image, this section reports the vertex colors around the
-// triangle that the image's TextureCoord selected:
-//
-//   IMGD slot3  - the triangle's vertex colors plus a histogram of the most
-//                 frequent colors in the slot-3 stream of the draw call
-//   IMGD alt    - other 4-component unsigned-byte color streams near the
-//                 detect context, in case the tint lives in another slot
-//
-// BlueStacks 5.22.291.1008 (HD-Player.exe, image base 0x140000000).
-// imgdImageDetect calls imgdDetectFromVertexData at RVA 0x40D8FF.
-//
-// imgdBuildVertexAttribState stores (detectCtx + 8) in ImgdState.idxStruct, so
-// the detect context of the running imgdImageDetect call can be recovered from
-// the captured texture-coordinate state as idxStruct - 8. No GL calls are made
-// anywhere in this path; everything is read from the engine's own cached
-// attribute states.
-
-constexpr uintptr_t kImgdDetectFromVertexDataCallSiteRva = 0x40D904;
-constexpr uint32_t kImgdColorScanMaxVertices = 65536;
-constexpr size_t kImgdColorHistogramEntries = 48;
-
-ImgdDetectFromVertexDataFn pOriginalImgdDetectFromVertexData = nullptr;
-
 ImgdGetVertexAttribStateFn pImgdGetVertexAttribState = nullptr;
-bool gImgdColorSlotFallbackEnabled = true;
-bool gImgdColorMatchIgnoreAlpha = true;
-
-thread_local int16_t tImgdMatchTriIndices[3] = {};
-thread_local void* tImgdMatchUvState = nullptr;
-thread_local int tImgdMatchBaseVertex = 0;
-thread_local DWORD tImgdMatchTriTick = 0;
-
-bool IsReasonableAttributeState(const ImgdState& attr, uint32_t maxVertex);
-bool DecodeAttributeVec2(const ImgdState& attr, uint32_t vertex, double* outU, double* outV);
-
-char __fastcall CustomImgdDetectFromVertexData(
-    void* state,
-    int64_t unused,
-    int drawMode,
-    float* textureCoord,
-    int16_t* outIndices,
-    unsigned int count,
-    int* outCount,
-    int baseVertex) {
-
-    if (!pOriginalImgdDetectFromVertexData) return 0;
-
-    char result = pOriginalImgdDetectFromVertexData(
-        state,
-        unused,
-        drawMode,
-        textureCoord,
-        outIndices,
-        count,
-        outCount,
-        baseVertex);
-
-    if (result && outIndices && count >= 3 &&
-        gImgdMatchDebugOutputEnabled && gHdPlayerModuleBase) {
-        uintptr_t expectedReturnAddress =
-            reinterpret_cast<uintptr_t>(gHdPlayerModuleBase) +
-            kImgdDetectFromVertexDataCallSiteRva;
-        if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == expectedReturnAddress) {
-            tImgdMatchTriIndices[0] = outIndices[0];
-            tImgdMatchTriIndices[1] = outIndices[1];
-            tImgdMatchTriIndices[2] = outIndices[2];
-            tImgdMatchUvState = state;
-            tImgdMatchBaseVertex = baseVertex;
-            tImgdMatchTriTick = GetTickCount();
-        }
-    }
-
-    return result;
-}
-
-// Mirrors imgdInterpolateVertexAttrib's index resolution: the triangle entries
-// written by imgdInsideTriangleIndexed are positions in the index stream, not
-// vertex ids. colorOnly draws use the position as the vertex id directly.
-bool ResolveImgdAttribVertex(
-    const ImgdState& attr,
-    uint16_t position,
-    int baseVertex,
-    uint32_t* vertexOut) {
-
-    if (!vertexOut) return false;
-
-    uint32_t vertex = position;
-    if (!attr.flag) {
-        if (!attr.idxStruct) return false;
-        if (attr.idxStruct->data) {
-            switch (attr.idxStruct->type) {
-            case 0x1401: {
-                uint8_t value = 0;
-                if (!SafeReadValue(
-                        static_cast<const uint8_t*>(attr.idxStruct->data) + position,
-                        &value)) {
-                    return false;
-                }
-                vertex = value;
-                break;
-            }
-            case 0x1403: {
-                uint16_t value = 0;
-                if (!SafeReadValue(
-                        static_cast<const uint16_t*>(attr.idxStruct->data) + position,
-                        &value)) {
-                    return false;
-                }
-                vertex = value;
-                break;
-            }
-            case 0x1405: {
-                uint32_t value = 0;
-                if (!SafeReadValue(
-                        static_cast<const uint32_t*>(attr.idxStruct->data) + position,
-                        &value)) {
-                    return false;
-                }
-                vertex = value;
-                break;
-            }
-            default:
-                return false;
-            }
-            vertex = static_cast<uint32_t>(static_cast<int>(vertex) + baseVertex);
-        }
-    }
-
-    *vertexOut = vertex;
-    return true;
-}
-
-uint32_t PackImgdColor(const uint8_t* rgba) {
-    return (static_cast<uint32_t>(rgba[0]) << 24) |
-           (static_cast<uint32_t>(rgba[1]) << 16) |
-           (static_cast<uint32_t>(rgba[2]) << 8) |
-           static_cast<uint32_t>(rgba[3]);
-}
-
-bool ReadImgdVertexColorBytes(const ImgdState& attr, uint32_t vertex, uint8_t* outRgba) {
-    if (!outRgba || !attr.colorBuf || attr.compCount < 3) return false;
-
-    int componentSize = 0;
-    switch (attr.type) {
-    case 0x1401: componentSize = 1; break; // GL_UNSIGNED_BYTE
-    case 0x1406: componentSize = 4; break; // GL_FLOAT
-    default: return false;
-    }
-
-    int stride = attr.stride > 0 ? attr.stride : attr.compCount * componentSize;
-    if (stride < componentSize || stride > 256) return false;
-
-    const uint8_t* element =
-        attr.colorBuf + static_cast<size_t>(vertex) * static_cast<size_t>(stride);
-    int componentCount = std::min(attr.compCount, 4);
-    const size_t colorBytes = static_cast<size_t>(componentCount * componentSize);
-    if (colorBytes > static_cast<size_t>(stride)) return false;
-    uint8_t rgba[4] = { 0, 0, 0, 0xFF };
-    uint8_t raw[4 * sizeof(float)] = {};
-    if (!SafeCopyMemory(element, raw, colorBytes)) return false;
-
-    if (attr.type == 0x1401) {
-        for (int i = 0; i < componentCount; ++i) {
-            rgba[i] = raw[i];
-        }
-    } else {
-        const float* values = reinterpret_cast<const float*>(raw);
-        for (int i = 0; i < componentCount; ++i) {
-            if (!std::isfinite(values[i])) return false;
-            float clamped = std::max(0.0f, std::min(1.0f, values[i]));
-            rgba[i] = static_cast<uint8_t>(clamped * 255.0f + 0.5f);
-        }
-    }
-
-    memcpy(outRgba, rgba, 4);
-    return true;
-}
-
-struct ImgdColorCount {
-    uint32_t color;
-    uint32_t count;
-};
-
-// Counts the most frequent packed colors in an attribute color stream. The
-// buffer range is validated once; the scan itself is a plain loop guarded by
-// SEH so a racing buffer unmap cannot crash the game.
-void ScanImgdColorHistogram(
-    const ImgdState& attr,
-    ImgdColorCount* topColors,
-    int topMax,
-    uint32_t* distinctOut,
-    uint32_t* scannedOut) {
-
-    if (!topColors || topMax <= 0 || !distinctOut || !scannedOut) return;
-    *distinctOut = 0;
-    *scannedOut = 0;
-    for (int i = 0; i < topMax; ++i) {
-        topColors[i].color = 0;
-        topColors[i].count = 0;
-    }
-
-    if (!attr.colorBuf || attr.attribDisabled) return;
-    if (attr.type != 0x1401 || attr.compCount < 3) return;
-
-    int stride = attr.stride > 0 ? attr.stride : attr.compCount;
-    if (stride < attr.compCount || stride > 256) return;
-
-    uint32_t maxVerts = attr.maxVerts > 0 ? static_cast<uint32_t>(attr.maxVerts) : 0;
-    if (maxVerts == 0) return;
-    if (maxVerts > kImgdColorScanMaxVertices) maxVerts = kImgdColorScanMaxVertices;
-
-    size_t byteCount = static_cast<size_t>(maxVerts) * static_cast<size_t>(stride);
-    if (!IsReadableRange(attr.colorBuf, byteCount)) return;
-
-    ImgdColorCount counts[kImgdColorHistogramEntries] = {};
-    size_t distinctCount = 0;
-    uint32_t otherCount = 0;
-
-    __try {
-        for (uint32_t vertex = 0; vertex < maxVerts; ++vertex) {
-            const uint8_t* p =
-                attr.colorBuf + static_cast<size_t>(vertex) * static_cast<size_t>(stride);
-            uint32_t color = (static_cast<uint32_t>(p[0]) << 24) |
-                             (static_cast<uint32_t>(p[1]) << 16) |
-                             (static_cast<uint32_t>(p[2]) << 8) |
-                             static_cast<uint32_t>(p[3]);
-
-            size_t slot = distinctCount;
-            for (size_t i = 0; i < distinctCount; ++i) {
-                if (counts[i].color == color) {
-                    slot = i;
-                    break;
-                }
-            }
-            if (slot < distinctCount) {
-                ++counts[slot].count;
-            } else if (distinctCount < kImgdColorHistogramEntries) {
-                counts[slot].color = color;
-                counts[slot].count = 1;
-                ++distinctCount;
-            } else {
-                ++otherCount;
-            }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return;
-    }
-
-    uint32_t distinctTotal = static_cast<uint32_t>(distinctCount) +
-                             (otherCount > 0 ? 1u : 0u);
-    for (int i = 0; i < topMax; ++i) {
-        size_t best = distinctCount;
-        for (size_t j = 0; j < distinctCount; ++j) {
-            if (counts[j].count == 0) continue;
-            if (best == distinctCount || counts[j].count > counts[best].count) {
-                best = j;
-            }
-        }
-        if (best == distinctCount) break;
-        topColors[i] = counts[best];
-        counts[best].count = 0;
-    }
-
-    *distinctOut = distinctTotal;
-    *scannedOut = maxVerts;
-}
-
-// The tint stream can live in a different attrib slot than the hardcoded
-// slot 3 depending on how the game batches the draw. Candidates are found by
-// scanning the heap neighbourhood of the captured states for ImgdState objects
-// that look like 4-component unsigned-byte streams (the same trick the marker
-// probe uses to locate UV streams).
-void CollectImgdColorStates(
-    const void* uvState,
-    const void* slot3State,
-    const ImgdState** outStates,
-    int maxStates,
-    int* outCount) {
-
-    if (!outStates || !outCount) return;
-    *outCount = 0;
-    if (!uvState || maxStates <= 0) return;
-
-    const uintptr_t anchors[2] = {
-        reinterpret_cast<uintptr_t>(uvState),
-        reinterpret_cast<uintptr_t>(slot3State),
-    };
-
-    for (int anchorIndex = 0; anchorIndex < 2; ++anchorIndex) {
-        const uintptr_t anchor = anchors[anchorIndex];
-        if (anchor == 0) continue;
-
-        for (int offset = -0x1400; offset <= 0x1400; offset += 0x10) {
-            if (*outCount >= maxStates) return;
-
-            const void* address =
-                reinterpret_cast<const void*>(static_cast<uintptr_t>(
-                    static_cast<intptr_t>(anchor) + offset));
-            if (address == uvState || address == slot3State) continue;
-
-            ImgdState candidate = {};
-            if (!SafeReadValue(address, &candidate)) continue;
-            if (!IsReasonableAttributeState(candidate, 0)) continue;
-            if (candidate.attribDisabled || candidate.compCount != 4) continue;
-            if (candidate.type != 0x1401 || !candidate.colorBuf) continue;
-            if (candidate.maxVerts <= 0 || candidate.maxVerts > 1000000) continue;
-            if (candidate.stride <= 0 || candidate.stride > 256) continue;
-            if (!IsReadableRange(candidate.colorBuf, 4)) continue;
-
-            bool duplicate = false;
-            for (int i = 0; i < *outCount; ++i) {
-                if (outStates[i] == &candidate) { duplicate = true; break; }
-                ImgdState known = {};
-                if (!SafeReadValue(outStates[i], &known)) continue;
-                if (known.colorBuf == candidate.colorBuf &&
-                    known.stride == candidate.stride) {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (duplicate) continue;
-
-            outStates[(*outCount)++] = static_cast<const ImgdState*>(address);
-        }
-    }
-}
-
-struct NajiaMatchSample {
-    ULONGLONG timeMs;
-    double rawPosition[2];
-};
-
 constexpr size_t kNajiaScreenOriginOffset = 0x88;
-
-void LogImgdTriangleColors(
-    const char* imageId, int slot, const ImgdState& state,
-    const NajiaMatchSample* sample = nullptr) {
-    uint8_t colors[3][4] = {};
-    for (int i = 0; i < 3; ++i) {
-        uint32_t vertex = 0;
-        if (!ResolveImgdAttribVertex(
-                state,
-                static_cast<uint16_t>(tImgdMatchTriIndices[i]),
-                tImgdMatchBaseVertex,
-                &vertex) ||
-            !ReadImgdVertexColorBytes(state, vertex, colors[i])) {
-            if (slot == 2) {
-                if (sample) {
-                    DebugPrint("IMGD imageId=%s slot2 triangle colors=unavailable tickMs=%llu raw=(%.6f,%.6f)\n",
-                        imageId, sample->timeMs, sample->rawPosition[0], sample->rawPosition[1]);
-                } else {
-                    DebugPrint("IMGD imageId=%s slot2 triangle colors=unavailable\n", imageId);
-                }
-            }
-            return;
-        }
-    }
-
-    if (sample) {
-        DebugPrint(
-            "IMGD imageId=%s slot%d triangle colors=(0x%08X,0x%08X,0x%08X) tickMs=%llu raw=(%.6f,%.6f)\n",
-            imageId, slot, PackImgdColor(colors[0]), PackImgdColor(colors[1]), PackImgdColor(colors[2]),
-            sample->timeMs, sample->rawPosition[0], sample->rawPosition[1]);
-        return;
-    }
-
-    DebugPrint(
-        "IMGD imageId=%s slot%d triangle colors=(0x%08X,0x%08X,0x%08X)\n",
-        imageId,
-        slot,
-        PackImgdColor(colors[0]),
-        PackImgdColor(colors[1]),
-        PackImgdColor(colors[2]));
-}
-
-void LogImgdMatchVertexColors(const char* imageId, const NajiaMatchSample* najiaSample) {
-    if (!tImgdMatchUvState) return;
-    if (GetTickCount() - tImgdMatchTriTick > 500) return;
-
-    ImgdState uvState = {};
-    if (!SafeReadValue(tImgdMatchUvState, &uvState)) return;
-    if (!uvState.idxStruct) return;
-
-    uintptr_t detectCtx = reinterpret_cast<uintptr_t>(uvState.idxStruct) - 8;
-    if (!IsReadableRange(reinterpret_cast<const void*>(detectCtx), 0x58)) return;
-
-    if (!pImgdGetVertexAttribState) return;
-
-    void* slot3State = pImgdGetVertexAttribState(reinterpret_cast<void*>(detectCtx), 3);
-    if (slot3State) {
-        ImgdState colorState = {};
-        if (SafeReadValue(slot3State, &colorState) && !colorState.attribDisabled &&
-            colorState.colorBuf) {
-            LogImgdTriangleColors(imageId, 3, colorState);
-
-            ImgdColorCount topColors[6] = {};
-            uint32_t distinct = 0;
-            uint32_t scanned = 0;
-            ScanImgdColorHistogram(colorState, topColors, 6, &distinct, &scanned);
-            if (scanned > 0) {
-                DebugPrint(
-                    "IMGD imageId=%s slot3 colors scanned=%u distinct=%u top:",
-                    imageId,
-                    scanned,
-                    distinct);
-                for (int i = 0; i < 6 && topColors[i].count > 0; ++i) {
-                    DebugPrint(" 0x%08X x%u", topColors[i].color, topColors[i].count);
-                }
-                DebugPrint("\n");
-            }
-        }
-    }
-
-    const ImgdState* altStates[3] = {};
-    int altCount = 0;
-    CollectImgdColorStates(tImgdMatchUvState, slot3State, altStates, 3, &altCount);
-    for (int i = 0; i < altCount; ++i) {
-        ImgdState altState = {};
-        if (!SafeReadValue(altStates[i], &altState)) continue;
-
-        ImgdColorCount topColors[4] = {};
-        uint32_t distinct = 0;
-        uint32_t scanned = 0;
-        ScanImgdColorHistogram(altState, topColors, 4, &distinct, &scanned);
-        if (scanned == 0) continue;
-
-        DebugPrint(
-            "IMGD imageId=%s alternate color stream %d scanned=%u distinct=%u top:",
-            imageId,
-            i + 1,
-            scanned,
-            distinct);
-        for (int j = 0; j < 4 && topColors[j].count > 0; ++j) {
-            DebugPrint(" 0x%08X x%u", topColors[j].color, topColors[j].count);
-        }
-        DebugPrint("\n");
-    }
-
-    // Enumerate every attribute slot of this draw call: the tint stream may
-    // live in a slot other than the hardcoded marker slot 3. Building a state
-    // uses the engine's own cached-attribute path, exactly like the engine's
-    // later imgdGetVertexAttribState(detectCtx, vertexIndex) query.
-    if (!pImgdGetVertexAttribState) return;
-    for (int slot = 0; slot < 16; ++slot) {
-        if (slot == 3) continue;
-        void* statePtr = pImgdGetVertexAttribState(reinterpret_cast<void*>(detectCtx), slot);
-        if (!statePtr || statePtr == slot3State) continue;
-
-        ImgdState slotState = {};
-        if (!SafeReadValue(statePtr, &slotState)) continue;
-        if (slotState.attribDisabled || !slotState.colorBuf) continue;
-        if (slot == 2 && strcmp(imageId, "Najia") == 0) {
-            LogImgdTriangleColors(imageId, slot, slotState, najiaSample);
-        }
-        if (slotState.type != 0x1401 || slotState.compCount < 3) continue;
-
-        ImgdColorCount topColors[4] = {};
-        uint32_t distinct = 0;
-        uint32_t scanned = 0;
-        ScanImgdColorHistogram(slotState, topColors, 4, &distinct, &scanned);
-        if (scanned == 0) continue;
-
-        DebugPrint(
-            "IMGD imageId=%s slot%d colors scanned=%u distinct=%u top:",
-            imageId,
-            slot,
-            scanned,
-            distinct);
-        for (int j = 0; j < 4 && topColors[j].count > 0; ++j) {
-            DebugPrint(" 0x%08X x%u", topColors[j].color, topColors[j].count);
-        }
-        DebugPrint("\n");
-    }
-}
 
 // ImageDetectDescriptor layout: imageId std::string at +0x00, DetectColor at
 // +0x40, and MatchColor at +0x44.
@@ -539,6 +59,11 @@ void UpdateNajiaScreenOrigin(void* map, void* descriptor, int predictionMs) {
         double velocityX, velocityY;
     };
     static thread_local Track track{};
+    if (predictionMs == 0) {
+        track = {};
+        return;
+    }
+
     auto* position = reinterpret_cast<double*>(static_cast<uint8_t*>(descriptor) + kNajiaScreenOriginOffset);
     const double x = position[0];
     const double y = position[1];
@@ -550,7 +75,8 @@ void UpdateNajiaScreenOrigin(void* map, void* descriptor, int predictionMs) {
 
     const ULONGLONG now = GetTickCount64();
     const ULONGLONG elapsed = now - track.time;
-    if (track.map != map || track.descriptor != descriptor || elapsed > 350 ||
+    if (track.map != map || track.descriptor != descriptor ||
+        elapsed > 350 ||
         std::hypot(x - track.rawX, y - track.rawY) > 12.0) {
         track = {map, descriptor, now, x, y, x, y, 0.0, 0.0};
         return;
@@ -574,45 +100,47 @@ void UpdateNajiaScreenOrigin(void* map, void* descriptor, int predictionMs) {
     double offsetX = track.filteredX + track.velocityX * predictionMs - x;
     double offsetY = track.filteredY + track.velocityY * predictionMs - y;
     const double offset = std::hypot(offsetX, offsetY);
-    if (offset > 2.0) {
-        offsetX *= 2.0 / offset;
-        offsetY *= 2.0 / offset;
+    constexpr double maxCorrection = 4.0;
+    if (offset > maxCorrection) {
+        offsetX *= maxCorrection / offset;
+        offsetY *= maxCorrection / offset;
     }
     position[0] = std::clamp(x + offsetX, 0.0, 100.0);
     position[1] = std::clamp(y + offsetY, 0.0, 100.0);
 }
 
+// This hook decides whether to let the match through and, 
+// for a local Najia color match, get/adjust its screen position.
 int64_t __fastcall CustomStdUnorderedMapFindOrAdd(void* map, int64_t scratch, void* descriptor) {
     void* returnAddress = _ReturnAddress();
-    const int najiaPredictionMs = gImgdNajiaPredictionMs.load(std::memory_order_relaxed);
 
-    if ((gImgdMatchDebugOutputEnabled || najiaPredictionMs > 0) &&
-        gHdPlayerModuleBase && descriptor) {
+
+    if (gHdPlayerModuleBase && descriptor) {
         uintptr_t expectedReturnAddress =
             reinterpret_cast<uintptr_t>(gHdPlayerModuleBase) + kImgdMatchDescriptorCallSiteRva;
         if (reinterpret_cast<uintptr_t>(returnAddress) == expectedReturnAddress) {
             __try {
-                ImgdDescriptorMatchInfo info = {};
-                if (ReadImgdDescriptorMatchInfo(descriptor, &info)) {
-                    const bool isNajia = !info.detectColor && strcmp(info.imageId, "Najia") == 0;
-                    NajiaMatchSample najiaSample = {};
-                    bool haveNajiaSample = false;
-                    if (gImgdMatchDebugOutputEnabled && isNajia) {
-                        najiaSample.timeMs = GetTickCount64();
-                        haveNajiaSample = SafeCopyMemory(
-                            static_cast<const uint8_t*>(descriptor) + kNajiaScreenOriginOffset,
-                            najiaSample.rawPosition, sizeof(najiaSample.rawPosition));
+                const auto* image = static_cast<const uint8_t*>(descriptor);
+                // HD-Player has accepted the triangle and written its screen position.
+                if (image[0x40] &&
+                    *reinterpret_cast<const uint32_t*>(image + 0x44) == kNajiaLocalMarkerRgba) {
+                    UpdateNajiaScreenOrigin(map, descriptor, gImgdNajiaPredictionMs.load(std::memory_order_relaxed));
+                }
+                ImgdDescriptorMatchInfo info{};
+                if (gImgdMatchDebugOutputEnabled && ReadImgdDescriptorMatchInfo(descriptor, &info)) {
+                    const auto* rawPosition = image + kNajiaScreenOriginOffset;
+                    const char* imageId = info.imageId[0] ? info.imageId : "<empty>";
+                    double screen[2] = {};
+                    char position[80] = "unavailable";
+                    if (SafeCopyMemory(rawPosition, screen, sizeof(screen)) &&
+                        std::isfinite(screen[0]) && std::isfinite(screen[1])) {
+                        sprintf_s(position, "(%.6f,%.6f)", screen[0], screen[1]);
                     }
-                    if (najiaPredictionMs > 0 && isNajia) {
-                        UpdateNajiaScreenOrigin(map, descriptor, najiaPredictionMs);
-                    }
-                    if (gImgdMatchDebugOutputEnabled) {
-                        const char* imageId = info.imageId[0] ? info.imageId : "<empty>";
-                        if (info.detectColor) {
-                            DebugPrint("IMGD imageId=%s matchColor=0x%08X\n", imageId, info.matchColor);
-                        } else {
-                            LogImgdMatchVertexColors(imageId, haveNajiaSample ? &najiaSample : nullptr);
-                        }
+                    if (info.detectColor) {
+                        DebugPrint("IMGD imageId=%s matchColor=0x%08X screen=%s\n",
+                            imageId, info.matchColor, position);
+                    } else {
+                        DebugPrint("IMGD imageId=%s texture match screen=%s\n", imageId, position);
                     }
                 }
             } __except (EXCEPTION_EXECUTE_HANDLER) {

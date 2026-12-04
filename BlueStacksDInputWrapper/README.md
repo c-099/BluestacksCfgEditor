@@ -72,36 +72,23 @@ a `dinput8.dll` wrapper, goes to Discord user `emilian2470`.
 
 ## IMGD Match Debug Output
 
-`gImgdNajiaPredictionMs` controls the CRC-only lead applied to the tracked Najia smoke
+HD-Player writes the projected screen position immediately before recording the match. The wrapper applies prediction at that point for color matches with the local Najia marker.
+`gImgdNajiaPredictionMs` controls the color-match prediction lead applied to the tracked Najia smoke
 origin at each detection update. It defaults to 200 ms and accepts 0–200 ms.
 Set it to 0 to use the raw screen position. The wrapper interpolates between
 successive detected screen positions, estimates velocity, and limits the
-correction to two screen percentage points per update.
+correction to four screen percentage points per update.
+With DetectColor enabled, Najia uses local marker RGBA `0x80B3FF4D`. The matcher
+checks all three slot-2 vertices and continues scanning after mixed-color triangles.
+Only accepted Najia color detections with a valid screen origin enter prediction.
+With DetectColor disabled, Najia follows ordinary texture matching.
 
-With `gImgdMatchDebugOutputEnabled` enabled, the wrapper prints color
-diagnostics to the debug console, labeled with the matched image ID.
+With `gImgdMatchDebugOutputEnabled` enabled, the wrapper logs accepted image matches.
 
-For `DetectColor` images, it reports the configured `MatchColor`. For
-texture-CRC matches, it reports the matched triangle's vertex colors and
-the most frequent colors in the draw call's available color streams.
+Color marker matching:
 
-```text
-IMGD imageId=Feet matchColor=0x48E03400
-IMGD imageId=Najia slot3 triangle colors=(0x87CEEB7F,0x87CEEB7F,0x87CEEB7F)
-IMGD imageId=Najia slot3 colors scanned=3912 distinct=6 top: 0xFFFFFFFF x2048 0x87CEEB7F x1024
-```
-
-
-Two related wrapper settings:
-
-- `gImgdColorSlotFallbackEnabled` (default on) — when the marker color is not
-  found in attribute slot 3 (the stream stock BlueStacks searches), the
-  wrapper's matcher retries the same triangle scan on the other color streams
-  of the same draw call. Brawl Stars sprite batches carry tint colors in slot
-  2 with an interleaved vertex layout.
-- `gImgdColorMatchIgnoreAlpha` (default on) — the matcher compares only RGB and
-  ignores the alpha byte of both the cfg `MatchColor` and the vertex color, so
-  pulsing/animated tints keep matching.
+- For color-based detection, any image with MatchColor `0x80B3FF4D` (local Najia) uses slot 2. All other marker colors use the supplied slot 3 stream.
+- Color markers compare all four RGBA bytes, including alpha.
 
 ## Image Detection Throttle
 
