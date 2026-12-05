@@ -40,6 +40,7 @@ using TapRepeatKeyEventFn = char (*)(void*, unsigned int, unsigned int);
 using MoveTouchFn = int64_t (*)(void*, uint64_t, char);
 
 using SkillTouchFn = int64_t (*)(void*);
+using StartMOBASkillTouchFn = int64_t (*)(void*, uintptr_t);
 
 using DpadKeyEventFn = char (*)(void*, unsigned int, unsigned int);
 
@@ -79,6 +80,9 @@ extern MoveTouchFn pMoveTouch;
 extern void (*pFlushTouches)();
 extern SkillTouchFn pReleaseSkillTouch;
 extern SkillTouchFn pSetActiveSkill;
+extern StartMOBASkillTouchFn pOriginalStartMOBASkillTouch;
+extern const uint8_t* const* gMOBASkillWindowStatePtr;
+int64_t CustomStartMOBASkillTouch(void* runtime, uintptr_t context);
 extern uint8_t* gImapTouchPositions;
 extern const uint8_t* gImapTouchActive;
 extern const void* gMOBASkillVtable;

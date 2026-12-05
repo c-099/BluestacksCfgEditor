@@ -31,6 +31,8 @@ MoveTouchFn pMoveTouch = nullptr;
 void (*pFlushTouches)() = nullptr;
 SkillTouchFn pReleaseSkillTouch = nullptr;
 SkillTouchFn pSetActiveSkill = nullptr;
+StartMOBASkillTouchFn pOriginalStartMOBASkillTouch = nullptr;
+const uint8_t* const* gMOBASkillWindowStatePtr = nullptr;
 uint8_t* gImapTouchPositions = nullptr;
 const uint8_t* gImapTouchActive = nullptr;
 const void* gMOBASkillVtable = nullptr;
@@ -879,6 +881,63 @@ void CustomMOBASkillTick(void* runtime) {
         ReportHookResolutionError("MOBASkill cancel", "Could not resume the held control.");
     }
     TryRechargeMOBASkill(runtime);
+}
+
+static void MoveCursorToMOBASkillOrigin(const void* runtime) {
+    const auto* skill = static_cast<const uint8_t*>(runtime);
+    const auto* config = *reinterpret_cast<const uint8_t* const*>(skill + 0xF8);
+    if (!config) return;
+
+    // Reuse the native per-control string so the marker survives BlueStacks cfg load/save.
+    constexpr char marker[] = "CursorToOrigin";
+    const auto* selectedSkillType = config + 0x1D0;
+    const auto length = *reinterpret_cast<const size_t*>(selectedSkillType + 0x10);
+    const auto capacity = *reinterpret_cast<const size_t*>(selectedSkillType + 0x18);
+    if (length != sizeof(marker) - 1) return;
+    const auto* value = capacity < 16
+        ? reinterpret_cast<const char*>(selectedSkillType)
+        : *reinterpret_cast<const char* const*>(selectedSkillType);
+    if (!value || std::memcmp(value, marker, sizeof(marker) - 1) != 0) return;
+
+    // These are the resolved OriginXExpr/OriginYExpr values used by native aim math.
+    const double xPercent = *reinterpret_cast<const double*>(skill + 0xD8);
+    const double yPercent = *reinterpret_cast<const double*>(skill + 0xE0);
+    if (!std::isfinite(xPercent) || xPercent < 0.0 || xPercent > 100.0
+        || !std::isfinite(yPercent) || yPercent < 0.0 || yPercent > 100.0) return;
+
+    const auto* windowState = *gMOBASkillWindowStatePtr;
+    const auto* mapper = *gInputMapperStatePtr;
+    if (!windowState || !mapper) return;
+    const HWND window = *reinterpret_cast<const HWND*>(windowState + 0x110);
+    const HWND foreground = GetForegroundWindow();
+    if (!window || !foreground || GetAncestor(window, GA_ROOT) != foreground) return;
+
+    const int mapperWidth = *reinterpret_cast<const int*>(mapper + 0x08);
+    const int mapperHeight = *reinterpret_cast<const int*>(mapper + 0x0C);
+    RECT client{};
+    if (mapperWidth <= 0 || mapperHeight <= 0 || !GetClientRect(window, &client)
+        || client.right <= 0 || client.bottom <= 0) return;
+
+    POINT position{
+        std::min(client.right - 1, std::lround(client.right * xPercent / 100.0)),
+        std::min(client.bottom - 1, std::lround(client.bottom * yPercent / 100.0)),
+    };
+    if (!ClientToScreen(window, &position) || !SetCursorPos(position.x, position.y)) return;
+
+    // SetCursorPos queues mouse movement. The native touch start reads these
+    // coordinates synchronously, before the queued event can reach the mapper.
+    auto* mousePixels = const_cast<int*>(reinterpret_cast<const int*>(mapper + 0x50));
+    mousePixels[0] = std::min(mapperWidth - 1, static_cast<int>(std::lround(mapperWidth * xPercent / 100.0)));
+    mousePixels[1] = std::min(mapperHeight - 1, static_cast<int>(std::lround(mapperHeight * yPercent / 100.0)));
+}
+
+int64_t CustomStartMOBASkillTouch(void* runtime, uintptr_t context) {
+    __try {
+        MoveCursorToMOBASkillOrigin(runtime);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        DebugPrint("MOBASkill cursor move: could not read the skill or viewport state.\n");
+    }
+    return pOriginalStartMOBASkillTouch(runtime, context);
 }
 
 int CustomMOBASkillKeyEvent(void* runtime, unsigned int eventType, unsigned int key) {

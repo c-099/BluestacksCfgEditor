@@ -248,6 +248,22 @@ DWORD WINAPI MainThread(LPVOID lpReserved) {
                     && std::memcmp(keyEvent, keyEventSignature, sizeof(keyEventSignature)) == 0) {
                     gInputMapperStatePtr = reinterpret_cast<const uint8_t* const*>(
                         base + kInputMapperStatePtrRva);
+
+                    constexpr uintptr_t startSkillTouchRva = 0x4784A0;
+                    constexpr uintptr_t windowStateRva = 0x1F674E8;
+                    // Validate the touch-start function and the mouse handler's render-window lookup.
+                    if (inputMatches(startSkillTouchRva, {
+                            0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x30,
+                            0x48, 0x8B, 0x05, 0xB7, 0x35, 0xAF, 0x01, 0x48, 0x8B, 0xD9})
+                        && inputMatches(0x116687, {
+                            0x48, 0x8B, 0x15, 0x5A, 0x0E, 0xE5, 0x01,
+                            0x48, 0x3B, 0xBA, 0x10, 0x01, 0x00, 0x00})
+                        && IsRvaInsideModule(hMod, windowStateRva + sizeof(void*) - 1)) {
+                        gMOBASkillWindowStatePtr = reinterpret_cast<const uint8_t* const*>(base + windowStateRva);
+                        const auto startHookStatus = MH_CreateHook(reinterpret_cast<void*>(base + startSkillTouchRva),
+                            &CustomStartMOBASkillTouch, reinterpret_cast<void**>(&pOriginalStartMOBASkillTouch));
+                        if (startHookStatus != MH_OK) LogHookError("MH_CreateHook CustomStartMOBASkillTouch", startHookStatus);
+                    }
                     status = MH_CreateHook(keyEvent, &CustomMOBASkillKeyEvent,
                         reinterpret_cast<void**>(&pOriginalMOBASkillKeyEvent));
                     if (status != MH_OK) {
